@@ -48,7 +48,17 @@ typedef struct PTTCL PTTCL;
 /* Global variables                                                  */
 /*-------------------------------------------------------------------*/
 HLOCK      pttlock;                     /* Pthreads trace lock       */
+/* pttclass is read by every PTT_xxx macro, i.e. by every taken branch
+   (SuccessfulBranch, Set_BEAR_Reg...) on every CPU, and is almost never
+   written. Keep it on a cache line of its own so that writes to a
+   neighbouring variable (it used to share a line with 'threadlock' in
+   hthreads.c, the mutex taken by every Hercules lock acquisition) do not
+   invalidate the line under all CPUs. */
+#if defined( __GNUC__ )
+DLL_EXPORT U64 pttclass __attribute__(( aligned( 64 ))) = 0;   /* Pthreads trace class */
+#else
 DLL_EXPORT U64 pttclass  = 0;           /* Pthreads trace class      */
+#endif
 int        pttracen      = 0;           /* Number of table entries   */
 int        pttracex      = 0;           /* Index of current entry    */
 PTT_TRACE *pttrace       = NULL;        /* Pointer to current entry  */
