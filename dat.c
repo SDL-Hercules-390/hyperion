@@ -2486,8 +2486,12 @@ int     ix = TLBIX(addr);               /* TLB index                 */
             goto vabs_prot_excp;
         }
 
-        /* Set the reference bit in the storage key */
-        ARCH_DEP( or_storage_key_by_ptr )( regs->dat.storkey, STORKEY_REF );
+        /* Set the reference bit in the storage key, unless it is already
+           set: the key bytes are shared by all CPUs, and storing to a
+           hot page's key on every TLB miss only moves its cache line
+           between CPUs without changing anything. */
+        if (!(*regs->dat.storkey & STORKEY_REF))
+            ARCH_DEP( or_storage_key_by_ptr )( regs->dat.storkey, STORKEY_REF );
 
         /* Update accelerated lookup TLB fields */
         regs->tlb.storkey[ix]    = regs->dat.storkey;
@@ -2507,8 +2511,10 @@ int     ix = TLBIX(addr);               /* TLB index                 */
         if (SIE_MODE(regs) && HOSTREGS->dat.protect)
             goto vabs_prot_excp;
 
-        /* Set the reference and change bits in the storage key */
-        if (acctype & ACC_WRITE)
+        /* Set the reference and change bits in the storage key (only if
+           not both already set: see above) */
+        if ((acctype & ACC_WRITE)
+            && (*regs->dat.storkey & (STORKEY_REF | STORKEY_CHANGE)) != (STORKEY_REF | STORKEY_CHANGE))
             ARCH_DEP( or_storage_key_by_ptr )( regs->dat.storkey, (STORKEY_REF | STORKEY_CHANGE) );
 
         /* Update accelerated lookup TLB fields */
