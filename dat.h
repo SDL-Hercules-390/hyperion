@@ -333,9 +333,15 @@ inline BYTE* ARCH_DEP( maddr_l )
         {
             /* Storage Key zero? */
             /* Or if not, same Storage Key as before? */
+            /* Or a pure read of a page that is not fetch-protected:
+               the access key is irrelevant then (without this, a key-8
+               program reading a page with a different key, e.g. key 0,
+               never hit the TLB: every such access took the full
+               translation path) */
             if (0
                 || akey == 0
                 || akey == regs->tlb.skey[ tlbix ]
+                || ((acctype & ~ACC_READ) == 0 && regs->tlb.fetchok[ tlbix ])
             )
             {
                 /* Does the page address match the one in the TLB? */

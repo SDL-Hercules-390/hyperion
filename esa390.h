@@ -287,6 +287,9 @@ struct  TLB {
     BYTE                common[TLBN];   /* 1=Page in common segment  */
     BYTE                protect[TLBN];  /* 1=Page in protected segmnt*/
     BYTE                acc[TLBN];      /* Access type flags         */
+    BYTE                fetchok[TLBN];  /* 1=page not fetch-protected:*/
+                                        /* a pure read hits for any  */
+                                        /* access key                */
 };
 typedef struct TLB  TLB;
 
