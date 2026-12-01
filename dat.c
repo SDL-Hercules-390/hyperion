@@ -2496,6 +2496,7 @@ int     ix = TLBIX(addr);               /* TLB index                 */
         /* Update accelerated lookup TLB fields */
         regs->tlb.storkey[ix]    = regs->dat.storkey;
         regs->tlb.skey[ix]       = ARCH_DEP( get_storekey_by_ptr )( regs->dat.storkey ) & STORKEY_KEY;
+        regs->tlb.fetchok[ix]    = (*regs->dat.storkey & STORKEY_FETCH) ? 0 : 1;
         regs->tlb.acc[ix]        = ACC_READ;
         regs->tlb.main[ix]       = NEW_MAINADDR (regs, addr, apfra);
 
@@ -2520,6 +2521,7 @@ int     ix = TLBIX(addr);               /* TLB index                 */
         /* Update accelerated lookup TLB fields */
         regs->tlb.storkey[ix] = regs->dat.storkey;
         regs->tlb.skey[ix]    = ARCH_DEP( get_storekey_by_ptr )( regs->dat.storkey ) & STORKEY_KEY;
+        regs->tlb.fetchok[ix] = (*regs->dat.storkey & STORKEY_FETCH) ? 0 : 1;
         regs->tlb.acc[ix]     = (addr >= PSA_SIZE || regs->dat.pvtaddr)
                               ? (ACC_READ | ACC_CHECK | acctype)
                               :  ACC_READ;
