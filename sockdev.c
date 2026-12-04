@@ -611,7 +611,15 @@ int unbind_device_ex( DEVBLK* dev, int forced )
     WRMSG( HHC01046, "I",LCSS_DEVNUM, bs->spec );
 
     if (bs->sd >= 0)
+    {
+        #if defined( __linux__ )
+            // Tested extensively on Linux
+            // This problem should not occur on Mac or Windows
+            // Leave LISTEN state even if socket_thread's select() still holds the fd
+            shutdown( bs->sd, SHUT_RDWR );
+        #endif
         close_socket( bs->sd );
+    }
 
     /* Unchain device and bind_struct from each another */
 
