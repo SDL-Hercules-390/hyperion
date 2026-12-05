@@ -6,7 +6,8 @@
 1. [Introduction](#Introduction)
 2. [CAUTION](#CAUTION)
 3. [Usage](#Usage)
-4. [Copyright](#Copyright)
+4. [Local Linux labs](#local-linux-labs)
+5. [Copyright](#Copyright)
 
 ## Introduction
 Around 2002 Jason Winter developed a Hercules extension allowing the guest OS to access the IP stack of the host OS by means of a special instruction that does not exist on real S/3x0, ESA/390 or z/Architecture hardware.  The instruction is in RX format, and its operation code is X'75':
@@ -67,6 +68,29 @@ before IPLing the guest operating system.
 ```
 must then _also_ be issued before IPLing the operating system.
 
+
+## Local Linux labs
+
+The address configured by `CNSLPORT` applies to the Hercules console listener.
+It does not set the listen address of services started by the guest through
+the TCPIP instruction. For example, an HTTP or FTP server in the guest that
+binds to all interfaces can also be reachable on the Linux host's network
+interfaces when Hercules uses the host network namespace.
+
+For a lab that should be reachable only from the same workstation:
+
+1. Run Hercules as an unprivileged user in a separate Linux network namespace
+   with only loopback configured.
+2. Forward only the listeners the lab needs from the host's loopback interface
+   into that namespace. In a TK5 lab, these may include the 3270 terminal and
+   the JES2 card reader. Keep any guest services that are not needed by host
+   clients inside the namespace.
+3. After the guest finishes booting, verify the expected listeners from the
+   host and try both a normal console connection and a batch submission.
+   Make sure the guest's other listeners are unavailable from the host.
+
+Hercules shell-command settings are separate from network isolation. For a lab
+that does not need shell commands, set `SHCMDOPT DISABLE NODIAG8`.
 
 ## Copyright
 
