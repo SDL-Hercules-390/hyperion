@@ -438,11 +438,33 @@ static inline void atomic_update64( volatile S64* p, S64 count )
 #endif
 
 /*-------------------------------------------------------------------*/
-/*           Atomically update SYSBLK Instruction Counter            */
+/*              System-wide instruction counter                      */
+/*                                                                   */
+/* Each CPU thread counts into its own monotonic U64 regs->instcount */
+/* with plain stores. A single atomic counter updated by every CPU   */
+/* after every burst of instructions keeps its cache line moving     */
+/* between CPUs, and does not scale with the number of CPUs.         */
+/*                                                                   */
+/* The system total is computed on demand (panel, DIAGNOSE X'F09',   */
+/* automatic tracing, instruction count history). Each REGS is read  */
+/* under its cpulock, like the timer thread does: the REGS of a CPU  */
+/* is reallocated when it changes architecture mode and freed when   */
+/* it is deconfigured, at which point its count is added to          */
+/* instcount_base.                                                   */
 /*-------------------------------------------------------------------*/
-
-#define UPDATE_SYSBLK_INSTCOUNT( _count ) \
-        atomic_update64( &sysblk.instcount, (_count) )
+static INLINE U64 sysblk_instcount()
+{
+    U64 total = sysblk.instcount_base;
+    int cpu;
+    for (cpu = 0; cpu < sysblk.hicpu; cpu++)
+    {
+        obtain_lock( &sysblk.cpulock[ cpu ]);
+        if (sysblk.regs[ cpu ])
+            total += sysblk.regs[ cpu ]->instcount;
+        release_lock( &sysblk.cpulock[ cpu ]);
+    }
+    return total;
+}
 
 /*-------------------------------------------------------------------*/
 /*           Atomically update SYSBLK SIOs Counter                   */

@@ -241,9 +241,16 @@ bool    txf_PPA;                        /* true == PPA assist needed */
                     }
 
                     /* Calculate instructions per second */
-                    mipsrate = regs->instcount;
-                    regs->instcount   =  0;
-                    regs->prevcount += mipsrate;
+                    {
+                        /* regs->instcount is monotonic and written only by
+                           the CPU thread: never reset it from here (that
+                           lost counts and made totals go backwards). */
+                        U64 now_count = regs->instcount;
+                        /* (a CPU reset may have cleared the counter) */
+                        mipsrate = now_count >= regs->prevcount
+                                 ? now_count - regs->prevcount : 0;
+                        regs->prevcount = now_count;
+                    }
                     mipsrate = diffrate(mipsrate, one_sec);
                     regs->mipsrate = mipsrate;
                     total_mips += mipsrate;
@@ -557,12 +564,15 @@ void* ic_history_thread( void* arg )
         OBTAIN_IC_HISTORY_LOCK( );
         {
             now_time      = get_us_time( );
-            now_instcount = sysblk.instcount;
             now_sioscount = sysblk.sioscount;
 
             /* timer expired? */
             if ( update_time <= now_time )
             {
+                /* (sum of the per-CPU counters: only once per period,
+                   not at every wakeup of this thread) */
+                now_instcount = sysblk_instcount();
+
                 /* reset the timer */
                 update_time = now_time + IC_HISTORY_PERIOD;
 

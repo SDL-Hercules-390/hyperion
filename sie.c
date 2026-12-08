@@ -1213,7 +1213,6 @@ sie_fetch_instruction:
                 PROCESS_TRACE( GUESTREGS, ip, sie_fetch_instruction );
                 EXECUTE_INSTRUCTION( current_opcode_table, ip, GUESTREGS );
                 regs->instcount++;
-                UPDATE_SYSBLK_INSTCOUNT( 1 );
                 SIE_PERFMON( SIE_PERF_EXEC_U );
 
                 for (i=0; i < MAX_CPU_LOOPS/2; i++)
@@ -1222,7 +1221,6 @@ sie_fetch_instruction:
                     UNROLLED_EXECUTE( current_opcode_table, GUESTREGS );
                 }
                 regs->instcount +=  (i * 2);
-                UPDATE_SYSBLK_INSTCOUNT( (i * 2) );
 
                 /* Perform automatic instruction tracing if it's enabled */
                 DO_AUTOMATIC_TRACING();
@@ -1240,7 +1238,6 @@ txf_facility_loop:
                 PROCESS_TRACE( GUESTREGS, ip, sie_fetch_instruction );
                 EXECUTE_INSTRUCTION( current_opcode_table, ip, GUESTREGS );
                 regs->instcount++;
-                UPDATE_SYSBLK_INSTCOUNT( 1 );
                 SIE_PERFMON( SIE_PERF_EXEC_U );
 
                 for (i=0; i < MAX_CPU_LOOPS/2; i++)
@@ -1256,7 +1253,6 @@ txf_facility_loop:
                     UNROLLED_EXECUTE( current_opcode_table, GUESTREGS );
                 }
                 regs->instcount +=  (i * 2);
-                UPDATE_SYSBLK_INSTCOUNT( (i * 2) );
 
                 /* Perform automatic instruction tracing if it's enabled */
                 DO_AUTOMATIC_TRACING();
@@ -1267,7 +1263,6 @@ txf_slower_loop:
                 PROCESS_TRACE( GUESTREGS, ip, sie_fetch_instruction );
                 TXF_EXECUTE_INSTRUCTION( current_opcode_table, ip, GUESTREGS );
                 regs->instcount++;
-                UPDATE_SYSBLK_INSTCOUNT( 1 );
                 SIE_PERFMON( SIE_PERF_EXEC_U );
 
                 for (i=0; i < MAX_CPU_LOOPS/2; i++)
@@ -1283,7 +1278,6 @@ txf_slower_loop:
                     TXF_UNROLLED_EXECUTE( current_opcode_table, GUESTREGS );
                 }
                 regs->instcount +=  (i * 2);
-                UPDATE_SYSBLK_INSTCOUNT( (i * 2) );
 
                 /* Perform automatic instruction tracing if it's enabled */
                 DO_AUTOMATIC_TRACING();
@@ -1333,7 +1327,6 @@ endloop:        ; // (nop to make compiler happy)
             if (sysblk.ipled)
             {
                 regs->instcount += MAX_CPU_LOOPS/2;
-                UPDATE_SYSBLK_INSTCOUNT( MAX_CPU_LOOPS/2 );
 
                 /* Perform automatic instruction tracing if it's enabled */
                 DO_AUTOMATIC_TRACING();
