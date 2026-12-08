@@ -5779,7 +5779,6 @@ BYTE   *ip;                             /* -> executed instruction   */
 
     EXECUTE_INSTRUCTION(regs->ARCH_DEP(runtime_opcode_xxxx), regs->exinst, regs);
     regs->instcount++;
-    UPDATE_SYSBLK_INSTCOUNT( 1 );
 
     /* Leave execflag on if pending PER so ILC will reflect EX */
     if (!OPEN_IC_PER(regs))
@@ -5883,7 +5882,6 @@ DEF_INST(execute_relative_long)
 
     EXECUTE_INSTRUCTION( regs->ARCH_DEP( runtime_opcode_xxxx ), regs->exinst, regs );
     regs->instcount++;
-    UPDATE_SYSBLK_INSTCOUNT( 1 );
 
     /* Leave execflag on if pending PER so ILC will reflect EXRL */
     if (!OPEN_IC_PER( regs ))

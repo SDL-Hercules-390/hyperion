@@ -745,7 +745,7 @@ void  UpdateStatus ()
     bStatusChanged = FALSE;   // (whether or not anything has changed)
 
     curr_instcount = gui_wants_aggregates ?
-        sysblk.instcount : INSTCOUNT( pTargetCPU_REGS );
+        sysblk_instcount() : INSTCOUNT( pTargetCPU_REGS );
 
     if (0
         || gui_forced_refresh
