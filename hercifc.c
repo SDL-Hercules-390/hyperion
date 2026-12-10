@@ -282,7 +282,16 @@ int main( int argc, char **argv )
             pOp  = "SIOCAIFADDR";
             pArg = &ctlreq.iru.hifr.ifaliasreq;
             pIF  = ctlreq.iru.hifr.hifr_name;
-            break;        
+            break;
+
+#if defined(ENABLE_IPV6)
+        case HERC_SIOCAIFADDR_IN6:
+            pOp  = "SIOCAIFADDR_IN6";
+            pArg = &ctlreq.iru.hifr.in6_aliasreq;
+            pIF  = ctlreq.iru.hifr.in6_aliasreq.ifra_name;
+            fd   = fd_inet6;
+            break;
+#endif /* defined(ENABLE_IPV6) */
 
 #else  /* non-Apple / legacy TUNSETIFF */
 

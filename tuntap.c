@@ -805,25 +805,26 @@ int             TUNTAP_SetPt2PtAddr( char*  pszNetDevName,
                                      char*  pszIPAddr,
                                      char*  pszDestAddr )
 {
-
-    int cfd;
     struct sockaddr_in addr, dstaddr, mask;
     struct hifr hifr;
 
     memset( &addr, 0, sizeof( addr ) );
     addr.sin_len = sizeof( addr );
     addr.sin_family = AF_INET;
-    if ( inet_pton( AF_INET, pszIPAddr, &addr.sin_addr ) != 1 ) {
+    if ( !pszIPAddr || inet_pton( AF_INET, pszIPAddr, &addr.sin_addr ) != 1 ) {
         // "Point-to-Point net device %s: Invalid guest IPv4 address %s"
-        WRMSG( HHC05108, "E", pszNetDevName, pszIPAddr );
+        WRMSG( HHC05108, "E", pszNetDevName, pszIPAddr ? pszIPAddr : "NULL" );
+        return -1;
     }
 
     memset( &dstaddr, 0, sizeof(dstaddr) );
     dstaddr.sin_len = sizeof( dstaddr );
     dstaddr.sin_family = AF_INET;
-    if ( inet_pton( AF_INET, pszDestAddr, &dstaddr.sin_addr ) != 1 ) {
-        // "Point-to-Point net device %s: Invalid destinationt IPv4 address %s"
-        WRMSG( HHC05109, "E", pszNetDevName, pszDestAddr );    }
+    if ( !pszDestAddr || inet_pton( AF_INET, pszDestAddr, &dstaddr.sin_addr ) != 1 ) {
+        // "Point-to-Point net device %s: Invalid destination IPv4 address %s"
+        WRMSG( HHC05109, "E", pszNetDevName, pszDestAddr ? pszDestAddr : "NULL" );
+        return -1;
+    }
 
     memset( &mask, 0, sizeof( mask ));
     mask.sin_len = sizeof( mask );
@@ -838,30 +839,76 @@ int             TUNTAP_SetPt2PtAddr( char*  pszNetDevName,
     memcpy( &hifr.hifr_broadaddr, &dstaddr, sizeof( struct sockaddr_in ));
     memcpy( &hifr.hifr_netmask, &mask, sizeof( struct sockaddr_in ));
 
-    cfd = socket( PF_INET, SOCK_DGRAM, 0 );
-    if ( cfd < 0 ) {
-        WRMSG( HHC00136, "E", "socket()", strerror( errno ) );        
-        return -1;
-    }
-
+    /* The ioctl is done by hercifc on its own socket (IFC_IOCtl ignores */
+    /* the fd argument), so no socket is needed here.                    */
     hifr.hifr_afamily = HIFR_AF_INET4_ALIAS_DARWIN;
-//  return TUNTAP_IOCtl( cfd, SIOCAIFADDR, (char*)&hifr.ifaliasreq );
-    return TUNTAP_IOCtl( cfd, SIOCAIFADDR, (char*)&hifr );
-    
-    /*
-    if ( ioctl( cfd, SIOCAIFADDR, &ifra ) < 0 ) {
-        fprintf( stderr, "HHCXU126E: IPv4 ioctl() failed: %s\n",
-                strerror( errno ));
+    return TUNTAP_IOCtl( 0, SIOCAIFADDR, (char*)&hifr );
+}
+
+#if defined( ENABLE_IPV6 )
+
+//
+// TUNTAP_SetPt2PtAddr6
+//
+// Assign the host side IPv6 address to the utun interface, as a
+// point-to-point link whose other end is the guest's IPv6 address.
+// Darwin requires a /128 prefix when a destination address is given.
+// Issuing this again for the same host address with another guest
+// address replaces the destination (and its host route).
+//
+
+int             TUNTAP_SetPt2PtAddr6( char*  pszNetDevName,
+                                      char*  pszIPAddr6,
+                                      char*  pszDestAddr6 )
+{
+    struct sockaddr_in6 addr, dstaddr, mask;
+    struct hifr hifr;
+
+    if( !pszNetDevName || !*pszNetDevName )
+    {
+        // "Invalid net device name %s"
+        WRMSG( HHC00140, "E", pszNetDevName ? pszNetDevName : "NULL" );
         return -1;
     }
 
-    if ( close( cfd ) != 0 ) {
-        fprintf(stderr, "HHCXU127E: IPv4 close() failed: %s\n",
-                strerror(errno));
+    memset( &addr, 0, sizeof( addr ) );
+    addr.sin6_len    = sizeof( addr );
+    addr.sin6_family = AF_INET6;
+    if (!pszIPAddr6 || inet_pton( AF_INET6, pszIPAddr6, &addr.sin6_addr ) != 1)
+    {
+        // "Point-to-Point net device %s: Invalid host IPv6 address %s"
+        WRMSG( HHC05110, "E", pszNetDevName, pszIPAddr6 ? pszIPAddr6 : "NULL" );
         return -1;
     }
-    */
+
+    memset( &dstaddr, 0, sizeof( dstaddr ) );
+    dstaddr.sin6_len    = sizeof( dstaddr );
+    dstaddr.sin6_family = AF_INET6;
+    if (!pszDestAddr6 || inet_pton( AF_INET6, pszDestAddr6, &dstaddr.sin6_addr ) != 1)
+    {
+        // "Point-to-Point net device %s: Invalid guest IPv6 address %s"
+        WRMSG( HHC05111, "E", pszNetDevName, pszDestAddr6 ? pszDestAddr6 : "NULL" );
+        return -1;
+    }
+
+    memset( &mask, 0, sizeof( mask ) );
+    mask.sin6_len    = sizeof( mask );
+    mask.sin6_family = AF_INET6;
+    memset( &mask.sin6_addr, 0xFF, sizeof( mask.sin6_addr ) );  /* /128 */
+
+    memset( &hifr, 0, sizeof( hifr ) );
+    STRLCPY( hifr.in6_aliasreq.ifra_name, pszNetDevName );
+    hifr.in6_aliasreq.ifra_addr       = addr;
+    hifr.in6_aliasreq.ifra_dstaddr    = dstaddr;
+    hifr.in6_aliasreq.ifra_prefixmask = mask;
+    hifr.in6_aliasreq.ifra_lifetime.ia6t_vltime = HERC_ND6_INFINITE_LIFETIME;
+    hifr.in6_aliasreq.ifra_lifetime.ia6t_pltime = HERC_ND6_INFINITE_LIFETIME;
+    hifr.hifr_afamily = HIFR_AF_INET6_ALIAS_DARWIN;
+
+    return TUNTAP_IOCtl( 0, HERC_SIOCAIFADDR_IN6, (char*)&hifr );
 }
+
+#endif // defined( ENABLE_IPV6 )
 
 #endif // defined( HAVE_NET_IF_UTUN_H )
 
@@ -1549,6 +1596,10 @@ static int      IFC_IOCtl( int fd, unsigned long int iRequest, char* argp )
 #if defined( HAVE_NET_IF_UTUN_H )
     case              SIOCAIFADDR:
         request_name="SIOCAIFADDR"; break;
+#if defined( ENABLE_IPV6 )
+    case              HERC_SIOCAIFADDR_IN6:
+        request_name="SIOCAIFADDR_IN6"; break;
+#endif
 #endif // defined( HAVE_NET_IF_UTUN_H )
 
     case              SIOCSIFDSTADDR:
@@ -2000,22 +2051,45 @@ ssize_t UTUN__Read(int fildes, void *buf, size_t nbyte)
             return rc;  /* error or EOF */
 
         if (rc >= (ssize_t)sizeof(header) &&
-            header == htonl(AF_INET))    /* Ignore everything but
-                                            IPv4 datagrams; need to
-                                            fix this for IPv6 */
+            (header == htonl(AF_INET)
+#if defined( ENABLE_IPV6 )
+             || header == htonl(AF_INET6)
+#endif
+            ))
         {
             return rc - sizeof(header);
         }
 
-        /* If header is not AF_INET, loop and read again */
+        /* Neither IPv4 nor IPv6: ignore it and read again */
     }
 }
 
 ssize_t UTUN__Write(int fildes, void *buf, size_t nbyte)
 {
     struct iovec iov[2];
-    uint32_t header = htonl(AF_INET); /* Assume it's an IPv4 datagram;
-                                         need to fix this for IPv6 */
+    uint32_t header;
+    ssize_t rc;
+
+    /* The utun protocol family header must match the IP version */
+    if (nbyte < 1)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    switch (((BYTE*)buf)[0] >> 4)
+    {
+    case 4:
+        header = htonl(AF_INET);
+        break;
+#if defined( ENABLE_IPV6 )
+    case 6:
+        header = htonl(AF_INET6);
+        break;
+#endif
+    default:
+        errno = EAFNOSUPPORT;
+        return -1;
+    }
 
     iov[0].iov_base = &header;
     iov[0].iov_len = sizeof(header);
@@ -2023,7 +2097,10 @@ ssize_t UTUN__Write(int fildes, void *buf, size_t nbyte)
     iov[1].iov_base = buf;
     iov[1].iov_len = nbyte;
 
-    return writev(fildes, iov, 2) - iov[0].iov_len;
+    rc = writev(fildes, iov, 2);
+    if (rc < (ssize_t)sizeof(header))
+        return rc < 0 ? rc : 0;
+    return rc - sizeof(header);
 }
 
 #endif // defined( HAVE_NET_IF_UTUN_H )

@@ -67,6 +67,43 @@
 #endif /* defined(ENABLE_IPV6) */
 
 //---------------------------------------------------------------------
+// The Darwin 'in6_aliasreq' IPv6 address request structure (utun)
+//---------------------------------------------------------------------
+/*
+  macOS configures IPv6 addresses with SIOCAIFADDR_IN6 and a struct
+  in6_aliasreq. Both are defined in <netinet6/in6_var.h>, but that
+  header can't be included here: it also defines a struct in6_ifreq
+  that conflicts with the Linux-layout in6_ifreq defined above. So
+  hifr_in6_aliasreq mirrors Darwin's struct field for field, and
+  HERC_SIOCAIFADDR_IN6 is built from it exactly as Darwin builds
+  SIOCAIFADDR_IN6: _IOW('i', 26, struct in6_aliasreq).
+*/
+#if defined( HAVE_NET_IF_UTUN_H ) && defined( ENABLE_IPV6 )
+
+  struct hifr_in6_addrlifetime
+  {
+    time_t     ia6t_expire;       // (valid lifetime expiration time)
+    time_t     ia6t_preferred;    // (preferred lifetime expiration)
+    u_int32_t  ia6t_vltime;       // (valid lifetime)
+    u_int32_t  ia6t_pltime;       // (preferred lifetime)
+  };
+
+  struct hifr_in6_aliasreq
+  {
+    char                 ifra_name[IFNAMSIZ];
+    struct sockaddr_in6  ifra_addr;
+    struct sockaddr_in6  ifra_dstaddr;
+    struct sockaddr_in6  ifra_prefixmask;
+    int                  ifra_flags;
+    struct hifr_in6_addrlifetime  ifra_lifetime;
+  };
+
+  #define HERC_SIOCAIFADDR_IN6        _IOW( 'i', 26, struct hifr_in6_aliasreq )
+  #define HERC_ND6_INFINITE_LIFETIME  0xFFFFFFFF
+
+#endif // defined( HAVE_NET_IF_UTUN_H ) && defined( ENABLE_IPV6 )
+
+//---------------------------------------------------------------------
 //          The INTERNAL Hercules 'hifr' structure
 //---------------------------------------------------------------------
 /*
@@ -111,6 +148,10 @@ struct hifr
 #if defined( HAVE_NET_IF_UTUN_H )
     /* Darwin IPv4 aliasing (utun) */
     struct ifaliasreq ifaliasreq;
+#if defined( ENABLE_IPV6 )
+    /* Darwin IPv6 point-to-point address (utun) */
+    struct hifr_in6_aliasreq in6_aliasreq;
+#endif
 #endif // defined( HAVE_NET_IF_UTUN_H )
 
 #if defined(__FreeBSD__)
@@ -131,6 +172,7 @@ typedef struct hifr hifr;
 #define HIFR_AF_INET6_IFR6         AF_INET6     /* IPv6 */
 #define HIFR_AF_INET4_ALIAS_DARWIN 4            /* macOS ifaliasreq */
 #define HIFR_AF_INET4_ALIAS_FREEBSD 5           /* FreeBSD in_aliasreq */
+#define HIFR_AF_INET6_ALIAS_DARWIN 6            /* macOS in6_aliasreq */
 
 /*-------------------------------------------------------------------*/
 /*  Convenience macros (unchanged except where noted)                */

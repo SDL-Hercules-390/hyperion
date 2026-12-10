@@ -703,8 +703,11 @@ char charip4[48];
                     charip4 );
 
 #if defined( HAVE_NET_IF_UTUN_H )
-            return TUNTAP_SetPt2PtAddr( grp->ttifname, grp->ttipaddr, charip4 );
-#endif // defined( HAVE_NET_IF_UTUN_H )                    
+            /* The address is registered even if the utun can't be      */
+            /* configured (the reason has already been reported), so    */
+            /* don't let that look like a full table to the caller.     */
+            TUNTAP_SetPt2PtAddr( grp->ttifname, grp->ttipaddr, charip4 );
+#endif // defined( HAVE_NET_IF_UTUN_H )
 
             return 0;
         }
@@ -774,6 +777,36 @@ int i;
 }
 
 
+#if defined( HAVE_NET_IF_UTUN_H ) && defined( ENABLE_IPV6 )
+/*-------------------------------------------------------------------*/
+/* Point the utun's host IPv6 address at a guest IPv6 address        */
+/*-------------------------------------------------------------------*/
+/* A utun is a point-to-point link, so the host needs the guest's    */
+/* address as the destination of its own (ipaddr6) address; that    */
+/* also gives the host its route to the guest. Only the first guest  */
+/* global unicast address is used: link-local and multicast ones     */
+/* are skipped, as they are reached over the link itself.            */
+static void utun_set_peer6( OSA_GRP* grp, BYTE* ipaddr6, char* charip6 )
+{
+    static const BYTE unspecified[16] = {0};
+
+    if (!grp->ttipaddr6 || grp->utunpeer6set)
+        return;
+    if (ipaddr6[0] == 0xFF)                                 /* ff00::/8   */
+        return;
+    if (ipaddr6[0] == 0xFE && (ipaddr6[1] & 0xC0) == 0x80)  /* fe80::/10  */
+        return;
+    if (memcmp( ipaddr6, unspecified, 16 ) == 0)            /* ::         */
+        return;
+
+    if (TUNTAP_SetPt2PtAddr6( grp->ttifname, grp->ttipaddr6, charip6 ) == 0)
+    {
+        memcpy( grp->utunpeer6, ipaddr6, 16 );
+        grp->utunpeer6set = 1;
+    }
+}
+#endif // defined( HAVE_NET_IF_UTUN_H ) && defined( ENABLE_IPV6 )
+
 /*-------------------------------------------------------------------*/
 /* Register local IPv6 address                                       */
 /*-------------------------------------------------------------------*/
@@ -805,6 +838,9 @@ char charip6[48];
             // HHC03805 "%1d:%04X %s: s: Registered guest IP address %s"
             WRMSG(HHC03805, "I", LCSS_DEVNUM, dev->typname, grp->ttifname,
                     charip6 );
+#if defined( HAVE_NET_IF_UTUN_H ) && defined( ENABLE_IPV6 )
+            utun_set_peer6( grp, ipaddr6, charip6 );
+#endif
             return 0;
         }
     }
@@ -834,6 +870,9 @@ char charip6[48];
         {
             grp->ipaddr6[i].type = IPV6_TYPE_NONE;
             memset(grp->ipaddr6[i].addr, 0, 16);
+            /* The next guest address registered becomes the utun peer */
+            if (grp->utunpeer6set && memcmp( grp->utunpeer6, ipaddr6, 16 ) == 0)
+                grp->utunpeer6set = 0;
             hinet_ntop( AF_INET6, ipaddr6, charip6, sizeof(charip6) );
             // HHC03807 "%1d:%04X %s: %s: Unregistered guest IP address %s"
             WRMSG(HHC03807, "I", LCSS_DEVNUM, dev->typname, grp->ttifname,
@@ -862,6 +901,7 @@ int i;
         grp->ipaddr6[i].type = IPV6_TYPE_NONE;
         memset(grp->ipaddr6[i].addr, 0, 16);
     }
+    grp->utunpeer6set = 0;
     return 0;
 }
 
@@ -1350,11 +1390,18 @@ static int qeth_create_interface (DEVBLK *dev, OSA_GRP *grp)
        !grp->l2tap &&
                   grp->ttipaddr6)
     {
+#if defined( HAVE_NET_IF_UTUN_H )
+        /* macOS utun: the host IPv6 address is assigned as a point-to-   */
+        /* point address once the guest registers its own IPv6 address    */
+        /* (see utun_set_peer6), just as the IPv4 address is in           */
+        /* register_ipv4. Nothing to do yet.                              */
+#else
         if((rc = TUNTAP_SetIPAddr6(grp->ttifname, grp->ttipaddr6, grp->ttpfxlen6)) != 0)
         {
             MSGBUF( buf, "TUNTAP_SetIPAddr6(%s) failed", grp->ttipaddr6 );
             return QERRMSG( dev, grp, errno, "E", buf );
         }
+#endif // defined( HAVE_NET_IF_UTUN_H )
     }
 #endif /* defined( ENABLE_IPV6 ) */
 
