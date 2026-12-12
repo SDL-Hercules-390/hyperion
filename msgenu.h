@@ -2634,6 +2634,7 @@ LOGM_DLL_IMPORT int  panel_command_capture( char* cmd, char** resp, bool quiet )
 #define HHC05109 "Point-to-Point net device %s: Invalid destination IPv4 address %s"
 #define HHC05110 "Point-to-Point net device %s: Invalid host IPv6 address %s"
 #define HHC05111 "Point-to-Point net device %s: Invalid guest IPv6 address %s"
+#define HHC05112 "Point-to-Point net device %s: guest IPv6 address %s is the same as the host's; not used"
 
 // range 05110 - 05199 available
 // range 05200 - 05299 available

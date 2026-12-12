@@ -799,6 +799,16 @@ static void utun_set_peer6( OSA_GRP* grp, BYTE* ipaddr6, char* charip6 )
     if (memcmp( ipaddr6, unspecified, 16 ) == 0)            /* ::         */
         return;
 
+    /* Both ends of the link can't have the same address: the host  */
+    /* would send packets to itself, and the guest would drop every */
+    /* packet from the host as having its own source address.       */
+    if (memcmp( ipaddr6, grp->confipaddr6, 16 ) == 0)
+    {
+        // "Point-to-Point net device %s: guest IPv6 address %s is the same as the host's; not used"
+        WRMSG( HHC05112, "W", grp->ttifname, charip6 );
+        return;
+    }
+
     if (TUNTAP_SetPt2PtAddr6( grp->ttifname, grp->ttipaddr6, charip6 ) == 0)
     {
         memcpy( grp->utunpeer6, ipaddr6, 16 );
