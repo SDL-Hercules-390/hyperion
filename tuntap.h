@@ -108,6 +108,10 @@ extern int      TUNTAP_SetPt2PtAddr     ( char*   pszNetDevName,
 extern int      TUNTAP_SetPt2PtAddr6    ( char*   pszNetDevName,
                                           char*   pszIPAddr6,
                                           char*   pszDestAddr6 );
+extern int      TUNTAP_SetRoute6        ( char*   pszNetDevName,
+                                          BYTE*   pAddr6,
+                                          int     iPfxLen,
+                                          int     bAdd );
 #endif
 #endif // defined( HAVE_NET_IF_UTUN_H )
 

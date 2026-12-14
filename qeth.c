@@ -794,18 +794,79 @@ int i;
 /* also gives the host its route to the guest. Only the first guest  */
 /* global unicast address is used: link-local and multicast ones     */
 /* are skipped, as they are reached over the link itself.            */
-static void utun_set_peer6( OSA_GRP* grp, BYTE* ipaddr6, char* charip6 )
+/*                                                                   */
+/* The host also needs routes to the guest's other addresses (more   */
+/* HOME addresses, autoconfigured ones, VIPAs): if ipaddr6 has a     */
+/* prefix length below 128, the whole prefix is routed into the utun */
+/* once the peer is set, the way Linux routes it into a TUN by       */
+/* itself; any guest address outside that prefix gets a host route.  */
+
+/* Is a guest IPv6 address one the host routes through the utun?     */
+static int utun_routable6( const BYTE* ipaddr6 )
 {
     static const BYTE unspecified[16] = {0};
 
-    if (!grp->ttipaddr6 || grp->utunpeer6set)
-        return;
     if (ipaddr6[0] == 0xFF)                                 /* ff00::/8   */
-        return;
+        return 0;
     if (ipaddr6[0] == 0xFE && (ipaddr6[1] & 0xC0) == 0x80)  /* fe80::/10  */
-        return;
+        return 0;
     if (memcmp( ipaddr6, unspecified, 16 ) == 0)            /* ::         */
+        return 0;
+    return 1;
+}
+
+/* The ipaddr6 prefix length, 128 if none was given                   */
+static int utun_pfxlen6( OSA_GRP* grp )
+{
+    int pfxlen = grp->ttpfxlen6 ? atoi( grp->ttpfxlen6 ) : 128;
+    return (pfxlen >= 1 && pfxlen <= 128) ? pfxlen : 128;
+}
+
+/* Is a guest IPv6 address within the ipaddr6 prefix?                */
+static int utun_in_prefix6( OSA_GRP* grp, const BYTE* ipaddr6 )
+{
+    int pfxlen = utun_pfxlen6( grp );
+    int i;
+
+    if (pfxlen >= 128)
+        return 0;
+    for (i = 0; i < 16; i++)
+    {
+        int  bits = pfxlen - i*8;
+        BYTE mask = bits >= 8 ? 0xFF :
+                    bits <= 0 ? 0x00 : (BYTE)(0xFF << (8 - bits));
+        if ((ipaddr6[i] ^ grp->confipaddr6[i]) & mask)
+            return 0;
+    }
+    return 1;
+}
+
+/* Remove a guest address's host route, if it got one                */
+static void utun_unroute6( OSA_GRP* grp, BYTE* ipaddr6 )
+{
+    if (!grp->ttipaddr6 || !utun_routable6( ipaddr6 ))
         return;
+    if (grp->utunpeer6set && memcmp( grp->utunpeer6, ipaddr6, 16 ) == 0)
+        return;                         /* (the peer has no own route) */
+    if (utun_in_prefix6( grp, ipaddr6 ))
+        return;                         /* (the prefix route covers it) */
+    TUNTAP_SetRoute6( grp->ttifname, ipaddr6, 128, 0 );
+}
+
+static void utun_set_peer6( OSA_GRP* grp, BYTE* ipaddr6, char* charip6 )
+{
+    if (!grp->ttipaddr6 || !utun_routable6( ipaddr6 ))
+        return;
+
+    if (grp->utunpeer6set)
+    {
+        /* Another guest address: the peer's prefix route covers it, */
+        /* or else it needs a host route of its own.                 */
+        if (memcmp( ipaddr6, grp->confipaddr6, 16 ) != 0
+            && !utun_in_prefix6( grp, ipaddr6 ))
+            TUNTAP_SetRoute6( grp->ttifname, ipaddr6, 128, 1 );
+        return;
+    }
 
     /* Both ends of the link can't have the same address: the host  */
     /* would send packets to itself, and the guest would drop every */
@@ -821,6 +882,13 @@ static void utun_set_peer6( OSA_GRP* grp, BYTE* ipaddr6, char* charip6 )
     {
         memcpy( grp->utunpeer6, ipaddr6, 16 );
         grp->utunpeer6set = 1;
+
+        /* Route the whole ipaddr6 prefix into the utun. Done again  */
+        /* each time the peer is set, in case replacing the address  */
+        /* removed it; hercifc ignores a route that's already there. */
+        if (utun_pfxlen6( grp ) < 128)
+            TUNTAP_SetRoute6( grp->ttifname, grp->confipaddr6,
+                              utun_pfxlen6( grp ), 1 );
     }
 }
 #endif // defined( HAVE_NET_IF_UTUN_H ) && defined( ENABLE_IPV6 )
@@ -888,6 +956,9 @@ char charip6[48];
         {
             grp->ipaddr6[i].type = IPV6_TYPE_NONE;
             memset(grp->ipaddr6[i].addr, 0, 16);
+#if defined( HAVE_NET_IF_UTUN_H ) && defined( ENABLE_IPV6 )
+            utun_unroute6( grp, ipaddr6 );
+#endif
             /* The next guest address registered becomes the utun peer */
             if (grp->utunpeer6set && memcmp( grp->utunpeer6, ipaddr6, 16 ) == 0)
                 grp->utunpeer6set = 0;
