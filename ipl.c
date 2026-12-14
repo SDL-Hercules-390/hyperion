@@ -315,7 +315,7 @@ int ARCH_DEP( system_reset )( const int target_mode, const bool clear,
     if (clear || ipl)
     {
         /* Clear system instruction counter and CPU rates */
-        sysblk.instcount = 0;
+        sysblk.instcount_base = 0;
         sysblk.sioscount = 0;
         sysblk.mipsrate  = 0;
         sysblk.siosrate  = 0;

@@ -297,8 +297,11 @@ struct REGS {                           /* Processor registers       */
 
         U64     rcputime;               /* Real CPU time used (us)   */
         U64     bcputime;               /* Base (reset) CPU time (us)*/
-        U64     prevcount;              /* Previous instruction count*/
-        U32     instcount;              /* Instruction counter       */
+        U64     prevcount;              /* instcount at last timer   */
+                                        /* tick (MIPS rate snapshot) */
+        U64     instcount;              /* Instruction counter, mono-*/
+                                        /* tonic, written only by the*/
+                                        /* CPU thread (no atomics)   */
         U32     mipsrate;               /* Instructions per second   */
         U32     siocount;               /* SIO/SSCH counter          */
         U32     siosrate;               /* IOs per second            */
@@ -1291,7 +1294,10 @@ atomic_update64( &sysblk.txf_stats[ contran ? 1 : 0 ].txf_ ## ctr, +1 )
         double  ic_history_current_avg_sios; /* current average SIOs */
 
         /* Merged Counters for all CPUs                              */
-        U64     instcount;              /* Instruction counter       */
+        U64     instcount_base;         /* Instructions of removed   */
+                                        /* CPUs; total = base + sum  */
+                                        /* of per-CPU counters: see  */
+                                        /* sysblk_instcount()        */
         U64     sioscount;              /* SIOs counter              */
         U32     mipsrate;               /* Instructions per second   */
         U32     siosrate;               /* IOs per second            */

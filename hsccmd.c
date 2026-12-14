@@ -11099,7 +11099,7 @@ int mips_cmd(int argc, char *argv[],char *cmdline)
                         last_period_ic,
                         last_period_sios,
                         last_period_time,
-                        sysblk.instcount,
+                        sysblk_instcount(),
                         sysblk.sioscount
                 );
         }

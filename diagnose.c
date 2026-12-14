@@ -1234,13 +1234,12 @@ U32   code;
             }
 
             /* Retrieve the requested CPU's instruction count */
-            instcount = sysblk.regs[ cpu ]->prevcount  // (U64)
-                      + sysblk.regs[ cpu ]->instcount; // (U32)
+            instcount = INSTCOUNT( sysblk.regs[ cpu ]);
             regs->psw.cc = 0;
         }
         else if (opt == 0)                  // Global system counter?
         {
-            instcount = sysblk.instcount;   // Get total for ALL CPUs
+            instcount = sysblk_instcount(); // Get total for ALL CPUs
             regs->psw.cc = 0;
         }
 

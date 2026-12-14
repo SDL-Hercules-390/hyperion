@@ -687,7 +687,6 @@ bool    intercept;                      /* False for virtual pgmint  */
 
     /* Prevent machine check when in (almost) interrupt loop */
     realregs->instcount++;
-    UPDATE_SYSBLK_INSTCOUNT( 1 );
 
     /* Release any locks */
     if (IS_INTLOCK_HELD( realregs ))
@@ -2044,7 +2043,6 @@ int     aswitch;
            properly updated. Thus, we need to update it here instead.
        */
         regs->instcount   +=     (i * 2);
-        UPDATE_SYSBLK_INSTCOUNT( (i * 2) );
 
         /* Perform automatic instruction tracing if it's enabled */
         DO_AUTOMATIC_TRACING();
@@ -2096,7 +2094,6 @@ enter_fastest_no_txf_loop:
     PROCESS_TRACE( regs, ip, enter_fastest_no_txf_loop );
     EXECUTE_INSTRUCTION( current_opcode_table, ip, regs );
     regs->instcount++;
-    UPDATE_SYSBLK_INSTCOUNT( 1 );
 
     for (i=0; i < MAX_CPU_LOOPS/2; i++)
     {
@@ -2104,7 +2101,6 @@ enter_fastest_no_txf_loop:
         UNROLLED_EXECUTE( current_opcode_table, regs );
     }
     regs->instcount   +=     (i * 2);
-    UPDATE_SYSBLK_INSTCOUNT( (i * 2) );
 
     /* Perform automatic instruction tracing if it's enabled */
     DO_AUTOMATIC_TRACING();
@@ -2126,7 +2122,6 @@ enter_txf_faster_loop:
     PROCESS_TRACE( regs, ip, enter_txf_faster_loop );
     EXECUTE_INSTRUCTION( current_opcode_table, ip, regs );
     regs->instcount++;
-    UPDATE_SYSBLK_INSTCOUNT( 1 );
 
     for (i=0; i < MAX_CPU_LOOPS/2; i++)
     {
@@ -2141,7 +2136,6 @@ enter_txf_faster_loop:
         UNROLLED_EXECUTE( current_opcode_table, regs );
     }
     regs->instcount   +=     (i * 2);
-    UPDATE_SYSBLK_INSTCOUNT( (i * 2) );
 
     /* Perform automatic instruction tracing if it's enabled */
     DO_AUTOMATIC_TRACING();
@@ -2160,7 +2154,6 @@ enter_txf_slower_loop:
     PROCESS_TRACE( regs, ip, enter_txf_slower_loop );
     TXF_EXECUTE_INSTRUCTION( current_opcode_table, ip, regs );
     regs->instcount++;
-    UPDATE_SYSBLK_INSTCOUNT( 1 );
 
     for (i=0; i < MAX_CPU_LOOPS/2; i++)
     {
@@ -2175,7 +2168,6 @@ enter_txf_slower_loop:
         TXF_UNROLLED_EXECUTE( current_opcode_table, regs );
     }
     regs->instcount   +=     (i * 2);
-    UPDATE_SYSBLK_INSTCOUNT( (i * 2) );
 
     /* Perform automatic instruction tracing if it's enabled */
     DO_AUTOMATIC_TRACING();
@@ -2590,6 +2582,9 @@ static void *cpu_uninit (int cpu, REGS *regs)
         sysblk.config_mask &= ~CPU_BIT(cpu);
         sysblk.started_mask &= ~CPU_BIT(cpu);
         sysblk.waiting_mask &= ~CPU_BIT(cpu);
+        /* Keep the system instruction total: move this CPU's count
+           (atomic: two CPUs may be deconfigured at the same time) */
+        atomic_update64( (volatile S64*) &sysblk.instcount_base, (S64) regs->instcount );
         sysblk.regs[cpu] = NULL;
         sysblk.cpucreateTOD[cpu] = 0;
         release_lock (&sysblk.cpulock[cpu]);
@@ -2749,7 +2744,7 @@ char* str_arch_psw( int arch_mode, REGS* regs, char* buf, int buflen )
 /*-------------------------------------------------------------------*/
 void do_automatic_tracing()
 {
-    static U64  inst_count;         // (current sysblk.instcount)
+    static U64  inst_count;         // (current sysblk_instcount())
     static U64  missed_by;          // (how far past trigger we went)
     static U64  too_much;           // (num extra instructions traced)
 
@@ -2778,7 +2773,7 @@ void do_automatic_tracing()
 
         auto_trace_beg  = sysblk.auto_trace_beg;
         auto_trace_amt  = sysblk.auto_trace_amt;
-        inst_count      = sysblk.instcount;
+        inst_count      = sysblk_instcount();
 
         /* Should Automatic Tracing be started? */
         if (1
