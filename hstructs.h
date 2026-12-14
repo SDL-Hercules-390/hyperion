@@ -305,6 +305,8 @@ struct REGS {                           /* Processor registers       */
         U32     mipsrate;               /* Instructions per second   */
         U32     siocount;               /* SIO/SSCH counter          */
         U32     siosrate;               /* IOs per second            */
+        int     looppairs;              /* Pairs done in the current */
+                                        /* run_cpu_loops burst       */
         U64     siototal;               /* Total SIO/SSCH count      */
 
         int     cpupct;                 /* Percent CPU busy          */

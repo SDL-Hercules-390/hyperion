@@ -1920,14 +1920,136 @@ cpustate_stopping:
 } /* process_interrupt */
 
 /*-------------------------------------------------------------------*/
+/* Instruction execution loops, out of run_cpu.                      */
+/* run_cpu calls setjmp: in such a function GCC keeps the locals that */
+/* live across the setjmp (regs, the opcode table) on the stack and  */
+/* reloads them before every instruction call. Here they can stay in */
+/* callee-saved registers. Never returns: leaves by longjmp.         */
+/* The pairs done in the current burst are published in             */
+/* regs->looppairs, so that run_cpu can count them after a longjmp.  */
+/*-------------------------------------------------------------------*/
+#if defined( __GNUC__ )
+__attribute__(( noinline ))
+#endif
+static void ARCH_DEP( run_cpu_loops )( REGS* regs )
+{
+const INSTR_FUNC   *current_opcode_table = regs->ARCH_DEP( runtime_opcode_xxxx );
+BYTE   *ip;
+int     i = 0;
+
+#if defined( FEATURE_073_TRANSACT_EXEC_FACILITY )
+    if (FACILITY_ENABLED( 073_TRANSACT_EXEC, regs ))
+        if (regs->CR(0) & CR0_TXC)
+            goto txf_facility_loop;
+#endif
+
+fastest_no_txf_loop:
+
+    if (INTERRUPT_PENDING( regs ))
+        ARCH_DEP( process_interrupt )( regs );
+
+enter_fastest_no_txf_loop:
+
+    ip = INSTRUCTION_FETCH( regs, 0 );
+    PROCESS_TRACE( regs, ip, enter_fastest_no_txf_loop );
+    EXECUTE_INSTRUCTION( current_opcode_table, ip, regs );
+    regs->instcount++;
+
+    for (i=0; i < MAX_CPU_LOOPS/2; i++)
+    {
+        regs->looppairs = i;
+        UNROLLED_EXECUTE( current_opcode_table, regs );
+        UNROLLED_EXECUTE( current_opcode_table, regs );
+    }
+    regs->instcount   +=     (i * 2);
+    regs->looppairs = 0;
+
+    /* Perform automatic instruction tracing if it's enabled */
+    DO_AUTOMATIC_TRACING();
+    goto fastest_no_txf_loop;
+
+#if defined( FEATURE_073_TRANSACT_EXEC_FACILITY )
+
+txf_facility_loop:
+
+    if (INTERRUPT_PENDING( regs ))
+        ARCH_DEP( process_interrupt )( regs );
+
+    if (regs->txf_tnd)
+        goto enter_txf_slower_loop;
+
+enter_txf_faster_loop:
+
+    ip = INSTRUCTION_FETCH( regs, 0 );
+    PROCESS_TRACE( regs, ip, enter_txf_faster_loop );
+    EXECUTE_INSTRUCTION( current_opcode_table, ip, regs );
+    regs->instcount++;
+
+    for (i=0; i < MAX_CPU_LOOPS/2; i++)
+    {
+        regs->looppairs = i;
+        if (regs->txf_tnd)
+            break;
+
+        UNROLLED_EXECUTE( current_opcode_table, regs );
+
+        if (regs->txf_tnd)
+            break;
+
+        UNROLLED_EXECUTE( current_opcode_table, regs );
+    }
+    regs->instcount   +=     (i * 2);
+    regs->looppairs = 0;
+
+    /* Perform automatic instruction tracing if it's enabled */
+    DO_AUTOMATIC_TRACING();
+
+//txf_slower_loop:
+
+    if (INTERRUPT_PENDING( regs ))
+        ARCH_DEP( process_interrupt )( regs );
+
+    if (!regs->txf_tnd)
+        goto enter_txf_faster_loop;
+
+enter_txf_slower_loop:
+
+    ip = INSTRUCTION_FETCH( regs, 0 );
+    PROCESS_TRACE( regs, ip, enter_txf_slower_loop );
+    TXF_EXECUTE_INSTRUCTION( current_opcode_table, ip, regs );
+    regs->instcount++;
+
+    for (i=0; i < MAX_CPU_LOOPS/2; i++)
+    {
+        regs->looppairs = i;
+        if (!regs->txf_tnd)
+            break;
+
+        TXF_UNROLLED_EXECUTE( current_opcode_table, regs );
+
+        if (!regs->txf_tnd)
+            break;
+
+        TXF_UNROLLED_EXECUTE( current_opcode_table, regs );
+    }
+    regs->instcount   +=     (i * 2);
+    regs->looppairs = 0;
+
+    /* Perform automatic instruction tracing if it's enabled */
+    DO_AUTOMATIC_TRACING();
+    goto txf_facility_loop;
+
+#endif /* defined( FEATURE_073_TRANSACT_EXEC_FACILITY ) */
+
+    UNREACHABLE_CODE( return );
+}
+
+/*-------------------------------------------------------------------*/
 /* Run CPU                                                           */
 /*-------------------------------------------------------------------*/
 REGS *ARCH_DEP(run_cpu) (int cpu, REGS *oldregs)
 {
-const INSTR_FUNC   *current_opcode_table;
 register REGS   *regs;
-BYTE   *ip;
-int     i = 0;
 int     aswitch;
 
     /* Assign new regs if not already assigned */
@@ -2023,9 +2145,6 @@ int     aswitch;
     /* Initialize Transactional-Execution Facility */
     TXF_ALLOCMAP( regs );
 
-    /* Get pointer to primary opcode table */
-    current_opcode_table = regs->ARCH_DEP( runtime_opcode_xxxx );
-
     /* Signal cpu has started */
     if(!aswitch)
         signal_condition (&sysblk.cpucond);
@@ -2042,7 +2161,8 @@ int     aswitch;
            to here, thereby causing the instruction counter to not be
            properly updated. Thus, we need to update it here instead.
        */
-        regs->instcount   +=     (i * 2);
+        regs->instcount   +=     (regs->looppairs * 2);
+        regs->looppairs = 0;
 
         /* Perform automatic instruction tracing if it's enabled */
         DO_AUTOMATIC_TRACING();
@@ -2077,103 +2197,7 @@ int     aswitch;
     // enforces certain Transaction-Execution Facility constraints.
     //--------------------------------------------------------------
 
-#if defined( FEATURE_073_TRANSACT_EXEC_FACILITY )
-    if (FACILITY_ENABLED( 073_TRANSACT_EXEC, regs ))
-        if (regs->CR(0) & CR0_TXC)
-            goto txf_facility_loop;
-#endif
-
-fastest_no_txf_loop:
-
-    if (INTERRUPT_PENDING( regs ))
-        ARCH_DEP( process_interrupt )( regs );
-
-enter_fastest_no_txf_loop:
-
-    ip = INSTRUCTION_FETCH( regs, 0 );
-    PROCESS_TRACE( regs, ip, enter_fastest_no_txf_loop );
-    EXECUTE_INSTRUCTION( current_opcode_table, ip, regs );
-    regs->instcount++;
-
-    for (i=0; i < MAX_CPU_LOOPS/2; i++)
-    {
-        UNROLLED_EXECUTE( current_opcode_table, regs );
-        UNROLLED_EXECUTE( current_opcode_table, regs );
-    }
-    regs->instcount   +=     (i * 2);
-
-    /* Perform automatic instruction tracing if it's enabled */
-    DO_AUTOMATIC_TRACING();
-    goto fastest_no_txf_loop;
-
-#if defined( FEATURE_073_TRANSACT_EXEC_FACILITY )
-
-txf_facility_loop:
-
-    if (INTERRUPT_PENDING( regs ))
-        ARCH_DEP( process_interrupt )( regs );
-
-    if (regs->txf_tnd)
-        goto enter_txf_slower_loop;
-
-enter_txf_faster_loop:
-
-    ip = INSTRUCTION_FETCH( regs, 0 );
-    PROCESS_TRACE( regs, ip, enter_txf_faster_loop );
-    EXECUTE_INSTRUCTION( current_opcode_table, ip, regs );
-    regs->instcount++;
-
-    for (i=0; i < MAX_CPU_LOOPS/2; i++)
-    {
-        if (regs->txf_tnd)
-            break;
-
-        UNROLLED_EXECUTE( current_opcode_table, regs );
-
-        if (regs->txf_tnd)
-            break;
-
-        UNROLLED_EXECUTE( current_opcode_table, regs );
-    }
-    regs->instcount   +=     (i * 2);
-
-    /* Perform automatic instruction tracing if it's enabled */
-    DO_AUTOMATIC_TRACING();
-
-//txf_slower_loop:
-
-    if (INTERRUPT_PENDING( regs ))
-        ARCH_DEP( process_interrupt )( regs );
-
-    if (!regs->txf_tnd)
-        goto enter_txf_faster_loop;
-
-enter_txf_slower_loop:
-
-    ip = INSTRUCTION_FETCH( regs, 0 );
-    PROCESS_TRACE( regs, ip, enter_txf_slower_loop );
-    TXF_EXECUTE_INSTRUCTION( current_opcode_table, ip, regs );
-    regs->instcount++;
-
-    for (i=0; i < MAX_CPU_LOOPS/2; i++)
-    {
-        if (!regs->txf_tnd)
-            break;
-
-        TXF_UNROLLED_EXECUTE( current_opcode_table, regs );
-
-        if (!regs->txf_tnd)
-            break;
-
-        TXF_UNROLLED_EXECUTE( current_opcode_table, regs );
-    }
-    regs->instcount   +=     (i * 2);
-
-    /* Perform automatic instruction tracing if it's enabled */
-    DO_AUTOMATIC_TRACING();
-    goto txf_facility_loop;
-
-#endif /* defined( FEATURE_073_TRANSACT_EXEC_FACILITY ) */
+    ARCH_DEP( run_cpu_loops )( regs );
 
     UNREACHABLE_CODE( return NULL );
 
