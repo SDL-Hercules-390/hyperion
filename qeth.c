@@ -269,9 +269,12 @@ static void     qeth_init_queue(DEVBLK *dev, int output);
 static void     process_l3_icmpv6_packet(DEVBLK*, OSA_GRP*, IP6FRM*, int);
 static void     calculate_icmpv6_checksum(IP6FRM*, BYTE*, int);
 static BYTE*    locate_icmpv6(IP6FRM*, int, int*);
+#if !defined( OPTION_W32_CTCI )
+  #define QETH_IPV6_RA      /* The OSA sends IPv6 Router Advertisements  */
+static void     qeth_ra_timer(DEVBLK*, OSA_GRP*);
+#endif
 #if defined( HAVE_NET_IF_UTUN_H )
 static int      is_ndp_or_mld(BYTE*, int);
-static void     qeth_ra_timer(DEVBLK*, OSA_GRP*);
 #endif
 #endif
 
@@ -6292,7 +6295,7 @@ U32 num;                                /* Number of bytes to move   */
                 continue;
             }
 
-#if defined( HAVE_NET_IF_UTUN_H ) && defined( ENABLE_IPV6 )
+#if defined( QETH_IPV6_RA )
             /* Send an unsolicited IPv6 Router Advertisement when due */
             if (grp->l3 && !grp->l2tap)
                 qeth_ra_timer( dev, grp );
@@ -7681,11 +7684,12 @@ static void makepfxmask6( char* ttpfxlen6, BYTE* pfxmask6 )
 /*    succeeds, unless the address is the host's own or the OSA's    */
 /*    router address, which are defended.                            */
 /*                                                                   */
-/*  - Router Solicitation (RS), macOS utun only: answered with a     */
-/*    Router Advertisement (RA), which is also sent periodically     */
-/*    (see qeth_ra_timer). The OSA's 'drive' link-local address is   */
-/*    the guest's default router, and the ipaddr6 prefix is the      */
-/*    on-link prefix (and autoconfiguration prefix when it's a /64). */
+/*  - Router Solicitation (RS), TUN/utun only (not Windows, not a    */
+/*    layer 3 guest on a TAP): answered with a Router Advertisement  */
+/*    (RA), which is also sent periodically (see qeth_ra_timer). The */
+/*    OSA's 'drive' link-local address is the guest's default        */
+/*    router, and the ipaddr6 prefix is the on-link prefix (and      */
+/*    autoconfiguration prefix when it's a /64).                     */
 /*-------------------------------------------------------------------*/
 
 #define ICMP6_MLD_QUERY     130     /* Multicast Listener Query      */
@@ -7895,7 +7899,7 @@ static void handle_ns( DEVBLK* dev, OSA_GRP* grp, IP6FRM* ip6,
              NA_FLAG_ROUTER | NA_FLAG_SOLICITED | NA_FLAG_OVERRIDE );
 }
 
-#if defined( HAVE_NET_IF_UTUN_H )
+#if defined( QETH_IPV6_RA )
 /*-------------------------------------------------------------------*/
 /* Send a Router Advertisement to the guest                          */
 /*-------------------------------------------------------------------*/
@@ -7904,14 +7908,15 @@ static void handle_ns( DEVBLK* dev, OSA_GRP* grp, IP6FRM* ip6,
 /* prefix length below 128, that prefix as on-link prefix; a /64     */
 /* prefix may also be used for stateless address autoconfiguration. */
 /* Nothing is sent if ipaddr6 isn't set: the host has no IPv6        */
-/* address to route through then.                                    */
+/* address to route through then. Nor for a layer 3 guest on a TAP,  */
+/* which passes no IPv6 traffic.                                     */
 static void send_ra( DEVBLK* dev, OSA_GRP* grp, const BYTE* dst )
 {
     BYTE  ra[64];
     int   len = 16;
     int   pfxlen;
 
-    if (!grp->ttipaddr6)
+    if (!grp->ttipaddr6 || grp->l2tap)
         return;
     pfxlen = grp->ttpfxlen6 ? atoi( grp->ttpfxlen6 ) : 128;
 
@@ -7988,7 +7993,9 @@ static void qeth_ra_timer( DEVBLK* dev, OSA_GRP* grp )
     grp->ra_last = now;
     send_ra( dev, grp, ip6_allnodes );
 }
+#endif // defined( QETH_IPV6_RA )
 
+#if defined( HAVE_NET_IF_UTUN_H )
 /*-------------------------------------------------------------------*/
 /* Is the packet a guest NDP or MLD message (for the OSA only)?      */
 /*-------------------------------------------------------------------*/
@@ -8038,7 +8045,7 @@ static void process_l3_icmpv6_packet( DEVBLK* dev, OSA_GRP* grp,
         }
         if (icmp[0] == ICMP6_ND_NS)
             handle_ns( dev, grp, ip6, icmp, icmplen );
-#if defined( HAVE_NET_IF_UTUN_H )
+#if defined( QETH_IPV6_RA )
         else if (icmplen >= 8)
             send_ra( dev, grp,
                      memcmp( ip6->bSrcAddr, ip6_unspecified, 16 ) == 0
