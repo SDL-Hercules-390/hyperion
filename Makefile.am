@@ -1052,6 +1052,7 @@ noinst_HEADERS =          \
   dat.h                   \
   dbgtrace.h              \
   devtype.h               \
+  dfltcc_codec.h          \
   dyncrypt_ecc.h          \
   ecpsvm.h                \
   esa390.h                \
