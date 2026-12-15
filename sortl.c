@@ -101,6 +101,9 @@ typedef struct SORTL_WORK
     U32   key;                              /* Length of the keys           */
     U32   nout;                             /* Bytes in out                 */
     U32   nold;                             /* Bytes in old                 */
+    U32   fixed;                            /* Key and payload, or key and
+                                               payload length if variable   */
+    bool  var;                              /* Variable-length records      */
     bool  mm;                               /* Merge mode                   */
     bool  desc;                             /* Descending order             */
     bool  open;                             /* An output list is open       */
@@ -279,18 +282,49 @@ static void ARCH_DEP( sortl_commit )( SORTL_WORK* w, bool more, REGS* regs )
 }
 
 /*-------------------------------------------------------------------*/
+/* Fetch bytes from..to-1 of the current record of a list            */
+/*-------------------------------------------------------------------*/
+static void ARCH_DEP( sortl_fetch_rec )( SORTL_WORK* w, int n, U32 from, U32 to, REGS* regs )
+{
+    if (w->used[n] + to > SORTL_WINDOW)
+        ARCH_DEP( sortl_commit )( w, true, regs );
+    ARCH_DEP( sortl_fetch )( w->rec[n] + from, fetch_dw( PB_LIST_ADDR( w->pb, n )) + w->used[n] + from,
+                             to - from, 1, regs );
+}
+
+/*-------------------------------------------------------------------*/
 /* Fetch the current record of a list. False if it is incomplete.    */
 /*-------------------------------------------------------------------*/
 static bool ARCH_DEP( sortl_load )( SORTL_WORK* w, int n, REGS* regs )
 {
     U64  left = fetch_dw( PB_LIST_LEN( w->pb, n )) - w->used[n];
-    U32  len  = w->key + fetch_hw( w->pb + PB_PAYLOAD );
+    U32  len  = w->fixed;
 
     if (left < len)
         return false;
-    if (w->used[n] + len > SORTL_WINDOW)
-        ARCH_DEP( sortl_commit )( w, true, regs );
-    ARCH_DEP( sortl_fetch )( w->rec[n], fetch_dw( PB_LIST_ADDR( w->pb, n )) + w->used[n], len, 1, regs );
+
+    if (len <= SORTL_WINDOW)
+        ARCH_DEP( sortl_fetch_rec )( w, n, 0, len, regs );
+
+    if (w->var)
+    {
+        if (len <= SORTL_WINDOW)
+            len += fetch_hw( w->rec[n] + len - 2 );
+
+        if ((len & 7) || len > SORTL_WINDOW)
+        {
+            /* The list address has to designate the errant record */
+            if (w->nout)
+                ARCH_DEP( sortl_commit )( w, true, regs );
+            regs->dxc = DXC_DECIMAL;    /* (also general operand)    */
+            ARCH_DEP( program_interrupt )( regs, PGM_DATA_EXCEPTION );
+        }
+
+        if (left < len)
+            return false;
+        ARCH_DEP( sortl_fetch_rec )( w, n, w->fixed, len, regs );
+    }
+
     w->len[n] = len;
     return true;
 }
@@ -451,7 +485,7 @@ static void ARCH_DEP( sortl_sort )( SORTL_WORK* w, REGS* regs )
 /*-------------------------------------------------------------------*/
 /* Fetch and check the parameter block                               */
 /*-------------------------------------------------------------------*/
-static bool ARCH_DEP( sortl_fetch_pb )( SORTL_WORK* w, REGS* regs )
+static bool ARCH_DEP( sortl_fetch_pb )( SORTL_WORK* w, bool var, REGS* regs )
 {
     BYTE*  pb = w->pb;
     VADR   addr = GR_A( 1, regs );
@@ -474,7 +508,9 @@ static bool ARCH_DEP( sortl_fetch_pb )( SORTL_WORK* w, REGS* regs )
     w->desc   = (pb[ PB_FLAGS ] & PB_SO) != 0;
     w->key    = fetch_hw( pb + PB_KEY );
     w->nlists = (pb[ PB_AILCC ] & 0x7F) + 1;
-    pay       = fetch_hw( pb + PB_PAYLOAD );
+    pay       = var ? 0 : fetch_hw( pb + PB_PAYLOAD );
+    w->var    = var;
+    w->fixed  = w->key + (var ? 8 : pay);
 
     if (0
         || !w->key || (w->key & 7) || w->key > SORTL_WINDOW
@@ -540,13 +576,13 @@ DEF_INST( sort_lists )
         return;
     }
 
-    if (fc == SORTL_FC_SVLR || !(w = sortl_get_work( regs )))
+    if (!(w = sortl_get_work( regs )))
     {
         regs->psw.cc = 3;               /* Nothing processed: retry  */
         return;
     }
 
-    if (!ARCH_DEP( sortl_fetch_pb )( w, regs ))
+    if (!ARCH_DEP( sortl_fetch_pb )( w, fc == SORTL_FC_SVLR, regs ))
     {
         regs->dxc = DXC_DECIMAL;        /* (also general operand)    */
         ARCH_DEP( program_interrupt )( regs, PGM_DATA_EXCEPTION );
