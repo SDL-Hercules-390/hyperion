@@ -3887,6 +3887,10 @@ DEF_INST(vector_load_rightmost_with_length_reg);
 DEF_INST(vector_store_rightmost_with_length_reg);
 #endif
 
+#if defined(FEATURE_151_DEFLATE_CONV_FACILITY)
+DEF_INST(deflate_conversion_call);
+#endif
+
 #if defined(FEATURE_165_NNET_ASSIST_FACILITY)
 DEF_INST(neural_network_processing_assist);
 DEF_INST(vector_fp_convert_to_nnp);

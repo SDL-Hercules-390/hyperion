@@ -468,6 +468,7 @@ libherc_la_SOURCES = \
   crypto.c           \
   dat.c              \
   decimal.c          \
+  dfltcc.c           \
   dfp.c              \
   diagmssf.c         \
   diagnose.c         \

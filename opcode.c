@@ -883,6 +883,10 @@ DISABLE_GCC_UNUSED_FUNCTION_WARNING;
      UNDEF_INST(vector_perform_sign_operation_decimal)
 #endif
 
+#if !defined(FEATURE_151_DEFLATE_CONV_FACILITY)
+     UNDEF_INST(deflate_conversion_call)
+#endif
+
 #if !defined(FEATURE_152_VECT_PACKDEC_ENH_FACILITY)
      UNDEF_INST(vector_load_rightmost_with_length_reg)
      UNDEF_INST(vector_store_rightmost_with_length_reg)
@@ -4542,7 +4546,7 @@ static INSTR_FUNC gen_opcode_b9xx[256][NUM_INSTR_TAB_PTRS] =
  /*B936*/ GENx___x___x___ ,
  /*B937*/ GENx___x___x___ ,
  /*B938*/ GENx___x___x___ ,
- /*B939*/ GENx___x___x___ ,
+ /*B939*/ GENx___x___x900 ( "DFLTCC"    , RRF_a, ASMFMT_RRR      , deflate_conversion_call                             ),
  /*B93A*/ GENx___x___x900 ( "KDSA"      , RRE  , ASMFMT_RRE      , compute_digital_signature_authentication            ),
  /*B93B*/ GENx___x___x900 ( "NNPA"      , RRE  , ASMFMT_RRE_NONE , neural_network_processing_assist                    ),
  /*B93C*/ GENx___x390x900 ( "PRNO"      , RRE  , ASMFMT_RRE      , perform_random_number_operation                     ),

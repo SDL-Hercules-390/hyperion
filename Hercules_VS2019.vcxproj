@@ -350,6 +350,7 @@
     <ClCompile Include="dasdutil64.c" />
     <ClCompile Include="dat.c" />
     <ClCompile Include="decimal.c" />
+    <ClCompile Include="dfltcc.c" />
     <ClCompile Include="dfp.c" />
     <ClCompile Include="diagmssf.c" />
     <ClCompile Include="diagnose.c" />
@@ -1034,6 +1035,7 @@
     <None Include="tests\dc-float.asm" />
     <None Include="tests\digest.assemble" />
     <None Include="tests\digest.listing" />
+    <None Include="tests\dfltcc.tst" />
     <None Include="tests\digest.tst" />
     <None Include="tests\dummy.subtst" />
     <None Include="tests\hetbsf-bzip2.het" />
