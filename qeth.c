@@ -7605,11 +7605,15 @@ static void InitMACAddr( DEVBLK* dev, OSA_GRP* grp )
         MSGBUF( grp->szDriveMACAddr,
                   "%02x:%02x:%02x:%02x:%02x:%02x",
                   iMAC[0], iMAC[1], iMAC[2], iMAC[3], iMAC[4], iMAC[5] );
-        /* Create a Driver Link Local address from the Driver MAC address */
+        /* Create a Driver Link Local address from the Driver MAC     */
+        /* address: its modified EUI-64 interface identifier (RFC     */
+        /* 4291), i.e. with the universal/local bit inverted, as the  */
+        /* guest builds its own from the guest MAC address.           */
         addr6.s6_addr[0] = 0xFE;
         addr6.s6_addr[1] = 0x80;
         memset( &addr6.s6_addr[2], 0, 6 );
         memcpy( &addr6.s6_addr[8], &iMAC[0], 3 );
+        addr6.s6_addr[8] ^= 0x02;   /* Invert the universal/local bit */
         addr6.s6_addr[11] = 0xFF;
         addr6.s6_addr[12] = 0xFE;
         memcpy( &addr6.s6_addr[13], &iMAC[3], 3 );
