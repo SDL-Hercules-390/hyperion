@@ -414,7 +414,10 @@ static void ARCH_DEP( sortl_sort )( SORTL_WORK* w, REGS* regs )
             break;
         }
 
-        if (w->nout + len > SORTL_WINDOW || w->nold == SORTL_WINDOW)
+        /* Keep room to end two lists, so that the end of the operation
+           is stored at once: if a list was stored as empty before an
+           access exception, its condition code 2 would be lost      */
+        if (w->nout + len > SORTL_WINDOW || w->nold + 2 * SORTL_OLD > SORTL_WINDOW)
             ARCH_DEP( sortl_commit )( w, true, regs );
 
         if (new_list)
@@ -473,11 +476,7 @@ static void ARCH_DEP( sortl_sort )( SORTL_WORK* w, REGS* regs )
     /* The open list goes on only after cc 3 or when a list has to be
        filled by the program */
     if (w->open && cc != 3 && !(pb[ PB_EILCL ] & PB_EILF))
-    {
-        if (w->nold == SORTL_WINDOW)
-            ARCH_DEP( sortl_commit )( w, true, regs );
         sortl_close( w );
-    }
 
     ARCH_DEP( sortl_commit )( w, cc != 0, regs );
     regs->psw.cc = cc;
