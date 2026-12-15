@@ -515,6 +515,8 @@ static void ARCH_DEP( dfltcc_xpnd )( DFLTCC_WORK* w, int r1, int r2, int r3, REG
         npend = rc;
     }
     start = x->bitpos;
+    if (!npend)                         /* No input yet, not even the   */
+        x->bitend = start;              /* rest of the byte at SBB      */
 
     /* Fetch by page and only when needed, so that storage after the */
     /* end of the compressed-data set is not accessed                */
