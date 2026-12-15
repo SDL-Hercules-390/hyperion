@@ -2258,8 +2258,6 @@ U16 offph;
 
             case IPA_CMD_SETRTG:  /* 0xB6 : Set Layer-3 routing information */
                 {
-                BYTE *ipa_rtg = (BYTE*)(ipa+1);
-
                     strcat( dev->dev_data, ": IPA_CMD_SETRTG" );  /* Prepare the contentstring */
                     strcat( dev->dev_data, protoc );              /* Prepare the contentstring */
                     rsp_bhr->content = strdup( dev->dev_data );
@@ -2267,11 +2265,15 @@ U16 offph;
                     /* Display the request MPC_TH etc., maybe. */
                     DBGUPD( dev, 1, req_th, 0, FROM_GUEST, "%s: Request", dev->dev_data );
 
-                    ipa_rtg[0] = 0;
+                    /* Grant the router type asked for (0 none, 1 primary,  */
+                    /* 2 secondary, 3 multicast, ...): the response is a    */
+                    /* copy of the request, so its type byte is echoed. A   */
+                    /* reply of 0 made e.g. z/VM report itself as the       */
+                    /* SECONDARY router although PRIROUTER was configured.  */
                     STORE_HW(ipa->rc,IPA_RC_OK);
                     ipadatasize = 1;
                 }
-                /* end case IPA_CMD_DELIPM:  0xB6 */
+                /* end case IPA_CMD_SETRTG:  0xB6 */
                 break;
 
             case IPA_CMD_DELIP:  /* 0xB7  Delete Layer-3 IP unicast address */
