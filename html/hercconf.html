@@ -3940,6 +3940,55 @@ FISH TEST...
                     not specified a value of 128 is assumed. The prefix size
                     is used to produce an equivalent subnet mask.
                     <p>
+                    This is the host's end of the link, so it must not be one
+                    of the guest's own addresses: on macOS a guest address
+                    equal to it is refused with message HHC05112W.
+                    Specifying a <code>/64</code> prefix is recommended:
+                    <ul>
+                    <li>On Linux the prefix size is what makes the kernel
+                        route the guest's prefix into the TUN interface.
+                        Without it (i.e. <code>/128</code>) the host has no
+                        route to the guest's IPv6 addresses at all.
+                    <li>On macOS (utun) the host's address is always
+                        configured as a point-to-point address whose other end
+                        is the guest's first global IPv6 address. Once that is
+                        set, Hercules also routes the whole prefix into the
+                        utun, so that all the guest's addresses in it can be
+                        reached; any guest address outside the prefix gets a
+                        host route of its own.
+                    </ul>
+                    <p>
+                    In Layer&nbsp;3 mode (and not with <code>tap</code>, nor on
+                    Windows) the emulated OSA acts as the guest's IPv6 router,
+                    as a real OSA-Express does neighbor discovery on behalf of
+                    its guest:
+                    <ul>
+                    <li>Neighbor Solicitations from the guest are answered by
+                        Hercules itself, both for address resolution and for
+                        reachability checks. The guest's Duplicate Address
+                        Detection probes are not answered (so they succeed),
+                        unless they are for the host's address or for the
+                        OSA's router address.
+                    <li>Router Solicitations are answered with a Router
+                        Advertisement, and an unsolicited one is sent every 200
+                        seconds once the guest has registered an IPv6 address.
+                        It makes the OSA's link-local address the guest's
+                        default router, and, when a prefix size below 128 is
+                        given, advertises the <code>ipaddr6</code> prefix as
+                        on-link; a <code>/64</code> prefix may also be used by
+                        the guest for stateless address autoconfiguration.
+                    <li>On macOS the guest's neighbor discovery and multicast
+                        listener messages are handled by Hercules only and are
+                        not passed to the utun interface.
+                    </ul>
+                    <p>
+                    The OSA's router address is derived from the guest's MAC
+                    address; specify <code>hwaddr</code> if the guest's default
+                    router address should stay the same across Hercules
+                    restarts.
+                    See <a href="herctcp.html#ipv6">IPv6 with the QETH device</a>
+                    for a complete example.
+                    <p>
 
                 <dt><code>hwaddr &nbsp;<em>MAC</em></code>
                 <dd><p>
