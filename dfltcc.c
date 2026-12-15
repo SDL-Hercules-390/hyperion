@@ -55,6 +55,8 @@
 #define PB_HL( _pb )        fetch_hw( (_pb) + 44 )
 #define PB_HO( _pb )       (fetch_hw( (_pb) + 46 ) & 0x7FFF)
 
+#define PB_CDHTL( _pb )    (fetch_hw( (_pb) + 56 ) & 0x0FFF)
+
 #define SET_PB_FIELD( _pb, _i, _mask, _v )                            \
     ((_pb)[ _i ] = (BYTE)(((_pb)[ _i ] & ~(_mask)) | (_v)))
 
@@ -66,8 +68,10 @@
 #define SET_PB_HO( _pb, _v )                                          \
     store_hw( (_pb) + 46, (U16)((fetch_hw( (_pb) + 46 ) & 0x8000) | (_v)) )
 
+#define SET_PB_CDHTL( _pb, _v )                                       \
+    store_hw( (_pb) + 56, (U16)((fetch_hw( (_pb) + 56 ) & 0xF000) | (_v)) )
+
 #define PB_CV               48          /* Check value               */
-#define PB_CDHTL            56          /* Compressed table length   */
 #define PB_CDHT             64          /* Compressed table          */
 
 #include "dfltcc_codec.h"
@@ -96,6 +100,81 @@ static DFLTCC_WORK* dfltcc_get_work( REGS* regs )
     if (!dfltcc_work[ cpu ])
          dfltcc_work[ cpu ] = malloc( sizeof( DFLTCC_WORK ));
     return dfltcc_work[ cpu ];
+}
+
+/*-------------------------------------------------------------------*/
+/* Continuation-state buffer (the contents are model dependent)      */
+/*-------------------------------------------------------------------*/
+#define CSB_PHASE           0           /* DFLTCC_BOUNDARY, ...      */
+#define CSB_FLAGS           1
+#define CSB_BFINAL          0x80        /* Last block of the set     */
+#define CSB_STORED          2           /* Bytes left, stored block  */
+#define CSB_MLEN            4           /* Bytes left, string copy   */
+#define CSB_MDIST           6           /* Distance of that string   */
+#define CSB_NPEND           8           /* Number of pending bytes   */
+#define CSB_SUB             10          /* XPND: bits already used   */
+#define CSB_PEND            16          /* Pending bytes             */
+
+/* Save the state of XPND, where the pending bytes are input which   */
+/* the program considers processed but is not decoded yet            */
+static void dfltcc_csb_save( BYTE* csb, const DFLTCC_XPND* x, const BYTE* pend, U32 npend, int sub )
+{
+    memset( csb, 0, CSB_PEND + DFLTCC_PEND );
+    csb[ CSB_PHASE ] = x->phase;
+    csb[ CSB_FLAGS ] = x->bfinal ? CSB_BFINAL : 0;
+    csb[ CSB_SUB   ] = (BYTE) sub;
+    store_hw( csb + CSB_STORED, x->stored );
+    store_hw( csb + CSB_MLEN,   x->mlen   );
+    store_hw( csb + CSB_MDIST,  x->mdist  );
+    store_hw( csb + CSB_NPEND,  (U16) npend );
+    memcpy( csb + CSB_PEND, pend, npend );
+}
+
+/* Restore the state of XPND, with the pending bytes in w->in, and   */
+/* return their number, or -1 if the program has modified the state. */
+static int dfltcc_csb_load( DFLTCC_WORK* w )
+{
+    DFLTCC_XPND*  x     = &w->x;
+    const BYTE*   csb   = w->pb + DFLTCC_CSB;
+    U32           npend = fetch_hw( csb + CSB_NPEND );
+    U32           used;
+
+    x->phase  = csb[ CSB_PHASE ];
+    x->bfinal = csb[ CSB_FLAGS ] & CSB_BFINAL ? 1 : 0;
+    x->stored = fetch_hw( csb + CSB_STORED );
+    x->mlen   = fetch_hw( csb + CSB_MLEN   );
+    x->mdist  = fetch_hw( csb + CSB_MDIST  );
+
+    if (0
+        || x->phase > DFLTCC_DYNAMIC
+        || x->mlen  > 258
+        || (x->mlen && (!x->mdist || x->mdist > x->hist))
+        || npend > DFLTCC_PEND
+        || csb[ CSB_SUB ] > 7
+    )
+        return -1;
+
+    if (npend)
+    {
+        memcpy( w->in, csb + CSB_PEND, npend );
+        x->bitpos = csb[ CSB_SUB ];
+        x->bitend = (U64) npend * 8;
+    }
+
+    if (x->phase == DFLTCC_FIXED)
+        dfltcc_dht_fixed( x->dht );
+    else if (x->phase == DFLTCC_DYNAMIC)
+    {
+        x->cdhtl = PB_CDHTL( w->pb );
+        memcpy( x->cdht, w->pb + PB_CDHT, DFLTCC_PEND );
+        if (0
+            || x->cdhtl > DFLTCC_PEND * 8
+            || dfltcc_dht_parse( x->cdht, 0, x->cdhtl, x->dht, &used )
+            || used != x->cdhtl
+        )
+            return -1;
+    }
+    return (int) npend;
 }
 
 /*-------------------------------------------------------------------*/
@@ -232,7 +311,8 @@ static void ARCH_DEP( dfltcc_xpnd )( DFLTCC_WORK* w, int r1, int r2, int r3, REG
     VADR          addr1 = GR_A( r1, regs ), addr2 = GR_A( r2, regs );
     U64           len1  = GR_A( r1 + 1, regs ), len2 = GR_A( r2 + 1, regs );
     U32           max2  = (U32)(len2 < DFLTCC_CHUNK ? len2 : DFLTCC_CHUNK);
-    U32           hist, n, got = 0, out, used;
+    U64           start;
+    U32           hist, n, got = 0, out, used, npend = 0;
     int           rc, cc, sbb;
 
     memset( x, 0, sizeof( *x ));
@@ -244,6 +324,17 @@ static void ARCH_DEP( dfltcc_xpnd )( DFLTCC_WORK* w, int r1, int r2, int r3, REG
         ARCH_DEP( dfltcc_load_history )( w->win, pb, r1, r3, regs );
     x->outend = hist + (U32)(len1 < DFLTCC_CHUNK ? len1 : DFLTCC_CHUNK);
 
+    if (PB_CF( pb ))
+    {
+        if ((rc = dfltcc_csb_load( w )) < 0)
+        {
+            ARCH_DEP( dfltcc_invalid )( pb, 0xFF, regs );
+            return;
+        }
+        npend = rc;
+    }
+    start = x->bitpos;
+
     /* Fetch by page and only when needed, so that storage after the */
     /* end of the compressed-data set is not accessed                */
     do
@@ -253,9 +344,9 @@ static void ARCH_DEP( dfltcc_xpnd )( DFLTCC_WORK* w, int r1, int r2, int r3, REG
             n = PAGEFRAME_PAGESIZE - ((addr2 + got) & PAGEFRAME_BYTEMASK);
             if (n > max2 - got)
                 n = max2 - got;
-            ARCH_DEP( dfltcc_fetch )( w->in + got, addr2 + got, n, r2, regs );
+            ARCH_DEP( dfltcc_fetch )( w->in + npend + got, addr2 + got, n, r2, regs );
             got += n;
-            x->bitend += (U64) n * 8;
+            x->bitend = (U64)(npend + got) * 8;
         }
         rc = dfltcc_expand( x );
     }
@@ -269,15 +360,35 @@ static void ARCH_DEP( dfltcc_xpnd )( DFLTCC_WORK* w, int r1, int r2, int r3, REG
     default:         cc = 2;                       break;
     }
 
-    out  = x->outpos - hist;
-    used = (U32)(x->bitpos / 8);
-    sbb  = (int)(x->bitpos % 8);
+    out = x->outpos - hist;
 
-    if (rc == DX_ERROR && !out && x->bitpos == (PB_NT( pb ) ? 0U : PB_SBB( pb )))
+    if (rc == DX_ERROR && !out && x->bitpos == start)
     {
         ARCH_DEP( dfltcc_invalid )( pb, x->oesc, regs );
         return;
     }
+
+    n   = (U32)(x->bitpos / 8);
+    sbb = (int)(x->bitpos % 8);
+
+    if (cc == 2 && rc == DX_NEEDIN)
+    {                                   /* Keep the incomplete element, */
+        used   = got;                   /* as clients need R2+1 = 0     */
+        npend += got - n;
+    }
+    else if (n < npend)                 /* Still in the pending bytes   */
+    {
+        used   = 0;
+        npend -= n;
+    }
+    else
+    {
+        used   = n - npend;
+        npend  = 0;
+    }
+
+    if (cc)
+        dfltcc_csb_save( pb + DFLTCC_CSB, x, w->in + n, npend, npend ? sbb : 0 );
 
     /* From here on there must not be any access exception */
     ARCH_DEP( dfltcc_check_store  )( addr1, out, r1, regs );
@@ -291,12 +402,20 @@ static void ARCH_DEP( dfltcc_xpnd )( DFLTCC_WORK* w, int r1, int r2, int r3, REG
     PB_OESC( pb ) = (BYTE) x->oesc;
     SET_PB_CF ( pb, cc ? 1 : 0 );
     pb[16] &= 0x7F;                                 /* NT = 0        */
-    SET_PB_SBB( pb, sbb );
+    SET_PB_SBB( pb, npend ? 0 : sbb );
     SET_PB_IFS( pb, !cc ? 0 : x->phase == DFLTCC_BOUNDARY ? 0x0E
                              : 0x06 + 2 * x->phase + x->bfinal );
     SET_PB_IFL( pb, x->stored );
-    memset( pb + PB_CDHTL, 0, 2 );
-    memset( pb + PB_CDHT,  0, DFLTCC_PEND );
+    if (cc && x->phase == DFLTCC_DYNAMIC)
+    {
+        SET_PB_CDHTL( pb, x->cdhtl );
+        memcpy( pb + PB_CDHT, x->cdht, DFLTCC_PEND );
+    }
+    else
+    {
+        SET_PB_CDHTL( pb, 0 );
+        memset( pb + PB_CDHT, 0, DFLTCC_PEND );
+    }
 
     ARCH_DEP( dfltcc_store )( pb, GR_A( 1, regs ), DFLTCC_PB_SIZE, 1, regs );
 
