@@ -370,7 +370,8 @@ static void ARCH_DEP( sortl_sort )( SORTL_WORK* w, REGS* regs )
             w->heap[ w->nheap++ ] = (BYTE) i;
     }
 
-    if (!w->mm && w->len2 < SORTL_OLD && (w->open || w->nheap))
+    /* (not possible unless the program has changed operand 2)       */
+    if (w->open && w->len2 < SORTL_OLD)
     {
         ARCH_DEP( sortl_commit )( w, true, regs );
         regs->psw.cc = 1;

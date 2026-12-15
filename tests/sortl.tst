@@ -6,7 +6,6 @@
 *Testcase SORTL QAF
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -27,7 +26,6 @@ r 4C4.1
 *Testcase SORTL QAF, merge mode ignored
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -48,7 +46,6 @@ r 4C4.1
 *Testcase SORTL specification, unassigned function
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -62,7 +59,6 @@ runtest .1
 *Testcase SORTL QAF specification, odd R1
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -76,7 +72,6 @@ runtest .1
 *Testcase SORTL QAF specification, zero R1
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -90,7 +85,6 @@ runtest .1
 *Testcase SORTL QAF specification, odd R2
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -104,7 +98,6 @@ runtest .1
 *Testcase SORTL QAF specification, zero R2
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -118,7 +111,6 @@ runtest .1
 *Testcase SORTL QAF specification, unaligned parameter block
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -132,7 +124,6 @@ runtest .1
 *Testcase SORTL SFLR specification, unaligned operand 1
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -150,7 +141,6 @@ runtest .1
 *Testcase SORTL SFLR specification, unaligned operand 2
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -168,7 +158,6 @@ runtest .1
 *Testcase SORTL SFLR, example of the manual
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -227,7 +216,6 @@ r 1260.10
 *Testcase SORTL SFLR descending
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -284,7 +272,6 @@ r 1260.10
 *Testcase SORTL SFLR, example with 6 lists
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -351,7 +338,6 @@ r 1290.10
 *Testcase SORTL SFLR with the 64-list parameter block
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -410,7 +396,6 @@ r 1260.10
 *Testcase SORTL SFLR with the 128-list parameter block
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -469,7 +454,6 @@ r 1260.10
 *Testcase SORTL SFLR merge, operand 2 is ignored
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -514,7 +498,6 @@ r 1250.10
 *Testcase SORTL SFLR equal keys, ascending
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -563,7 +546,6 @@ r 1260.10
 *Testcase SORTL SFLR equal keys, descending
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -612,7 +594,6 @@ r 1260.10
 *Testcase SORTL SFLR keys are unsigned and compared whole
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -655,7 +636,6 @@ r 1250.10
 *Testcase SORTL SFLR, inactive lists are ignored
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -706,7 +686,6 @@ r 1260.10
 *Testcase SORTL SFLR without records
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -741,7 +720,6 @@ r 1250.10
 *Testcase SORTL SFLR data exception, no interface size
 sysclear
 archmode z
-facility enable 150
 r 93=FF
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
@@ -769,7 +747,6 @@ r 93.1
 *Testcase SORTL SFLR data exception, two interface sizes
 sysclear
 archmode z
-facility enable 150
 r 93=FF
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
@@ -797,7 +774,6 @@ r 93.1
 *Testcase SORTL SFLR data exception, unsupported interface size
 sysclear
 archmode z
-facility enable 150
 r 93=FF
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
@@ -825,7 +801,6 @@ r 93.1
 *Testcase SORTL SFLR data exception, format 1
 sysclear
 archmode z
-facility enable 150
 r 93=FF
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
@@ -853,7 +828,6 @@ r 93.1
 *Testcase SORTL SFLR data exception, key of 0 bytes
 sysclear
 archmode z
-facility enable 150
 r 93=FF
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
@@ -881,7 +855,6 @@ r 93.1
 *Testcase SORTL SFLR data exception, key of 12 bytes
 sysclear
 archmode z
-facility enable 150
 r 93=FF
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
@@ -909,7 +882,6 @@ r 93.1
 *Testcase SORTL SFLR data exception, key of 4104 bytes
 sysclear
 archmode z
-facility enable 150
 r 93=FF
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
@@ -937,7 +909,6 @@ r 93.1
 *Testcase SORTL SFLR data exception, payload of 4 bytes
 sysclear
 archmode z
-facility enable 150
 r 93=FF
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
@@ -965,7 +936,6 @@ r 93.1
 *Testcase SORTL SFLR data exception, record of 4104 bytes
 sysclear
 archmode z
-facility enable 150
 r 93=FF
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
@@ -993,7 +963,6 @@ r 93.1
 *Testcase SORTL SFLR data exception, too many active lists
 sysclear
 archmode z
-facility enable 150
 r 93=FF
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
@@ -1021,7 +990,6 @@ r 93.1
 *Testcase SORTL SFLR data exception, unaligned list
 sysclear
 archmode z
-facility enable 150
 r 93=FF
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
@@ -1049,7 +1017,6 @@ r 93.1
 *Testcase SORTL SFLR, an inactive list may be unaligned
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -1090,7 +1057,6 @@ r 1250.10
 *Testcase SORTL SFLR, operand 1 is too short
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -1141,7 +1107,6 @@ r 1260.10
 *Testcase SORTL SFLR, operand 1 without room for a record
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -1182,7 +1147,6 @@ r 1260.10
 *Testcase SORTL SFLR merge, operand 1 is too short
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -1223,7 +1187,6 @@ r 1250.10
 *Testcase SORTL SFLR, operand 2 with room for one list
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -1270,7 +1233,6 @@ r 1260.10
 *Testcase SORTL SFLR, operand 2 is too short
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -1311,7 +1273,6 @@ r 1260.10
 *Testcase SORTL SFLR, list 0 becomes empty, control 10
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -1368,7 +1329,6 @@ r 1260.10
 *Testcase SORTL SFLR, another list becomes empty, control 01
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -1427,7 +1387,6 @@ r 1260.10
 *Testcase SORTL SFLR, any list becomes empty, control 11
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -1482,7 +1441,6 @@ r 1260.10
 *Testcase SORTL SFLR, list empty from the beginning
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -1528,7 +1486,6 @@ r 1260.10
 *Testcase SORTL SFLR, the last list becomes empty
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -1569,7 +1526,6 @@ r 1250.10
 *Testcase SORTL SFLR, incomplete list after some records
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -1627,7 +1583,6 @@ r 8000.8
 *Testcase SORTL SFLR, incomplete list at the beginning
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -1668,10 +1623,45 @@ r 1270.10
 *Want "input lists" 00000000 00002C00 00000000 00000002
 *Done
 
+*Testcase SORTL SFLR, incomplete list and operand 2 is too short
+sysclear
+archmode z
+r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
+r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
+r 300=00020001800000000000000000000000 # WAITPSW
+r 200=EB0504000004B9380024B2220080EB0804800024B2B20300
+r 400=0000000000000001000000000000100000000000000040000000000000001000
+r 420=00000000000060000000000000000008
+r 1000=2000000000000000000000080000000000000000000000000000000000000000
+r 1020=0001000000000000000000000000000000000000000000000000000000008000
+r 1240=0000000000002000000000000000000800000000000024000000000000000004
+r 2000=0000000000000001
+r 2400=61626364
+runtest .1
+*Compare
+r 4C4.1
+*Want "condition code" 20
+r 6000.10
+*Want "end of operand 2" 00000000 00000000 00000000 00000000
+r 490.10
+*Want "registers" 00000000 00004000 00000000 00001000
+r 4A0.10
+*Want "registers" 00000000 00006000 00000000 00000008
+r 1000.10
+*Want "parameter block" 20000100 00000001 00000008 00000000
+r 1010.10
+*Want "parameter block" 00000000 00000000 00000000 00000000
+r 1020.10
+*Want "parameter block" 00010000 00000000 00000000 00008001
+r 1240.10
+*Want "input lists" 00000000 00002000 00000000 00000008
+r 1250.10
+*Want "input lists" 00000000 00002400 00000000 00000004
+*Done
+
 *Testcase SORTL SFLR resumed after condition code 1
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -1754,7 +1744,6 @@ r 1260.10
 *Testcase SORTL SFLR resumed after an empty list
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -1852,7 +1841,6 @@ r 6030.10
 *Testcase SORTL SFLR, processed amount is limited
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -2005,7 +1993,6 @@ r 8000.8
 *Testcase SORTL SFLR, a single output list over several executions
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -2168,7 +2155,6 @@ r 1000.8
 *Testcase SORTL SFLR, addressing exception in a list
 sysclear
 archmode z
-facility enable 150
 mainsize 1
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=00000001800000000000000000000280 # z/Arch pgm new PSW
@@ -2454,7 +2440,6 @@ r 41FF0.10
 *Testcase SORTL SFLR, addressing exception in operand 1
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=00000001800000000000000000000280 # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -2739,7 +2724,6 @@ r FF800.10
 *Testcase SORTL SFLR, addressing exception in operand 2
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=00000001800000000000000000000280 # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -2765,7 +2749,6 @@ r 40000.10
 *Testcase SORTL SFLR, addressing exception in the recall buffer
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=00000001800000000000000000000280 # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -2791,7 +2774,6 @@ r 40000.10
 *Testcase SORTL SFLR merge, the recall buffer is not used
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -2814,7 +2796,6 @@ mainsize 2
 *Testcase SORTL SFLR, the parameter block ends in inaccessible storage
 sysclear
 archmode z
-facility enable 150
 mainsize 1
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
@@ -2832,7 +2813,6 @@ mainsize 2
 *Testcase SORTL SFLR with a wrong continuation state
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -2857,7 +2837,6 @@ r 1240.10
 *Testcase SORTL SFLR in 31-bit mode
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000000800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -2893,7 +2872,6 @@ r 1260.10
 *Testcase SORTL SFLR in 24-bit mode
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000000000000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -2929,7 +2907,6 @@ r 1260.10
 *Testcase SORTL SVLR
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -2989,7 +2966,6 @@ r 1250.10
 *Testcase SORTL SVLR descending merge
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -3036,7 +3012,6 @@ r 1250.10
 *Testcase SORTL SVLR, reserved bytes of the payload length
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -3076,7 +3051,6 @@ r 1240.10
 *Testcase SORTL SVLR, operand 1 is too short for the next record
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -3115,7 +3089,6 @@ r 1240.10
 *Testcase SORTL SVLR, list ends before the payload length
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -3151,7 +3124,6 @@ r 1240.10
 *Testcase SORTL SVLR, list ends in the payload
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -3191,7 +3163,6 @@ r 1250.10
 *Testcase SORTL SVLR, largest record
 sysclear
 archmode z
-facility enable 150
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
 r 300=00020001800000000000000000000000 # WAITPSW
@@ -3739,7 +3710,6 @@ r 1240.10
 *Testcase SORTL SVLR data exception, payload of 4 bytes in the third record
 sysclear
 archmode z
-facility enable 150
 r 93=FF
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=00000001800000000000000000000280 # z/Arch pgm new PSW
@@ -3780,7 +3750,6 @@ r A020.8
 *Testcase SORTL SVLR data exception, record of 4104 bytes
 sysclear
 archmode z
-facility enable 150
 r 93=FF
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=00000001800000000000000000000280 # z/Arch pgm new PSW
@@ -3941,7 +3910,6 @@ r A000.10
 *Testcase SORTL SVLR data exception, payload length FFF8
 sysclear
 archmode z
-facility enable 150
 r 93=FF
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=00000001800000000000000000000280 # z/Arch pgm new PSW
@@ -4101,7 +4069,6 @@ r A000.10
 *Testcase SORTL SVLR data exception, key of 4096 bytes
 sysclear
 archmode z
-facility enable 150
 r 93=FF
 r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
 r 1D0=00000001800000000000000000000280 # z/Arch pgm new PSW
@@ -4303,3 +4270,4 @@ r 420=00000000000060000000000000001000
 *Program 1
 runtest .1
 *Done
+facility enable 150
