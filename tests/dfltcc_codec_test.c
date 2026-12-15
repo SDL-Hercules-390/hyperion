@@ -356,8 +356,102 @@ static void t_gdht( void )
     }
 }
 
+/*------------------------- compression -----------------------------*/
+
+/* Compress in pieces of "step" bytes, one block, starting at bit "sbb" */
+static void comp1( const uint8_t* p, size_t n, int table, uint32_t step, int sbb )
+{
+    size_t size = n * 2 + 1024, i, k;
+    uint8_t *out = malloc( size ), *back = malloc( n + 1 ), *win = malloc( DFLTCC_HIST + DFLTCC_CHUNK );
+    uint8_t cdht[ DFLTCC_PEND ];
+    uint32_t used, cdhtl = 0;
+    DFLTCC_DHT dht;
+    DFLTCC_CMPR c;
+    z_stream z;
+
+    memset( &c, 0, sizeof( c ));
+    memset( out, 0xFF, size );
+    c.out = out;  c.cap = size * 8;  c.win = win;  c.lz = &lz;  c.dht = &dht;
+    c.bitpos = sbb;
+
+    if (table)
+    {
+        cdhtl = dfltcc_gdht( &lz, p, (uint32_t) (n < DFLTCC_HIST ? n : DFLTCC_HIST), 0, cdht );
+        CHECK( !dfltcc_dht_parse( cdht, 0, cdhtl, &dht, &used ));
+        dfltcc_put( out, &c.bitpos, 5, 3 );
+        for (i = 0; i < cdhtl; i++) dfltcc_put( out, &c.bitpos, cdht[i / 8] >> (i % 8) & 1, 1 );
+    }
+    else
+    {
+        dfltcc_dht_fixed( &dht );
+        dfltcc_put( out, &c.bitpos, 3, 3 );
+    }
+    for (i = 0; i < n; i += k)
+    {
+        uint32_t hist = (uint32_t) (i < DFLTCC_HIST ? i : DFLTCC_HIST);
+        k = n - i < step ? n - i : step;
+        memcpy( win, p + i - hist, hist + k );
+        c.pos = hist;
+        c.end = hist + (uint32_t) k;
+        CHECK( dfltcc_compress( &c ) == DC_DONE && c.pos == c.end );
+    }
+    dfltcc_put( out, &c.bitpos, dht.ll.code[ DFLTCC_EOB ], dht.ll.len[ DFLTCC_EOB ] );
+    CHECK( c.bitpos <= size * 8 );
+    CHECK( (out[0] & ((1 << sbb) - 1)) == (1 << sbb) - 1 );     /* bits before SBB */
+
+    memset( &z, 0, sizeof( z ));
+    inflateInit2( &z, -15 );
+    inflatePrime( &z, sbb ? 8 - sbb : 0, sbb ? out[0] >> sbb : 0 );
+    z.next_in  = out + !!sbb;  z.avail_in  = (uInt) ((c.bitpos + 7) / 8 - !!sbb);
+    z.next_out = back;         z.avail_out = (uInt) n + 1;
+    CHECK( inflate( &z, Z_FINISH ) == Z_STREAM_END && z.total_out == n && !memcmp( back, p, n ) && !z.avail_in );
+    inflateEnd( &z );
+
+    if (n == 100000 && table) CHECK( c.bitpos / 8 < n / 4 );    /* it does compress */
+    free( out );  free( back );  free( win );
+}
+
+static void t_compress( void )
+{
+    int kind, table, sbb;
+    for (kind = K_ONE; kind < K_LAST; kind++)
+    {
+        size_t n;
+        uint8_t* p = make_data( kind, &n );
+        for (table = 0; table < 2; table++)
+        {
+            for (sbb = 0; sbb < 8; sbb++) comp1( p, n, table, DFLTCC_CHUNK, sbb );
+            comp1( p, n, table, 1000, 0 );
+            comp1( p, n < 300 ? n : 300, table, 1, 0 );
+        }
+        free( p );
+    }
+}
+
+/* Table without some codes: literals instead of strings, then an error */
+static void t_missing( void )
+{
+    static const uint8_t src[] = "abcabcabcabcd";
+    uint8_t out[ 100 ];
+    DFLTCC_DHT dht;
+    DFLTCC_CMPR c;
+
+    memset( &dht, 0, sizeof( dht ));
+    dht.ll.len['a'] = dht.ll.len['b'] = dht.ll.len['c'] = dht.ll.len[ DFLTCC_EOB ] = 2;
+    dfltcc_huff_build( &dht.ll,   DFLTCC_NLL   );
+    dfltcc_huff_build( &dht.dist, DFLTCC_NDIST );
+    memset( &c, 0, sizeof( c ));
+    c.win = src;  c.end = 13;  c.out = out;  c.cap = 800;  c.dht = &dht;  c.lz = &lz;
+    CHECK( dfltcc_compress( &c ) == DC_ERROR && c.oesc == 0x31 && c.pos == 12 && c.bitpos == 24 );
+
+    c.pos = 0;  c.bitpos = 0;  c.cap = 8;           /* stops when full  */
+    CHECK( dfltcc_compress( &c ) == DC_NEEDOUT && c.pos == 4 && c.bitpos == 8 );
+}
+
 int main( void )
 {
+    t_compress();
+    t_missing();
     t_gdht();
     t_checks();
     t_roundtrip();

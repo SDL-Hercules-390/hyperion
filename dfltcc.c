@@ -51,6 +51,10 @@
 #define PB_CF( _pb )        ((_pb)[ 7] & 0x01)
 #define PB_NT( _pb )        ((_pb)[16] & 0x80)
 #define PB_CVT( _pb )       ((_pb)[16] & 0x20)
+#define PB_HTT( _pb )       ((_pb)[16] & 0x08)
+#define PB_BCF( _pb )       ((_pb)[16] & 0x04)
+#define PB_BCC( _pb )       ((_pb)[16] & 0x02)
+#define PB_BHF( _pb )       ((_pb)[16] & 0x01)
 #define PB_DHTGC( _pb )     ((_pb)[17] & 0x20)
 #define PB_SBB( _pb )       ((_pb)[18] & 0x07)
 #define PB_OESC( _pb )      ((_pb)[19])
@@ -74,9 +78,14 @@
     store_hw( (_pb) + 56, (U16)((fetch_hw( (_pb) + 56 ) & 0xF000) | (_v)) )
 
 #define PB_CV               48          /* Check value               */
+#define PB_EOBS             52          /* EOB symbol, EOB length    */
 #define PB_CDHT             64          /* Compressed table          */
 
 #include "dfltcc_codec.h"
+
+/* Worst case of CMPR: strings of 3 bytes in 48 bits, plus the block */
+/* header with the compressed table or the pending bytes, plus EOB   */
+#define DFLTCC_OUT_SIZE     (2 * DFLTCC_CHUNK + 1024)
 
 /*-------------------------------------------------------------------*/
 /* Work areas, one for each host CPU thread. They are allocated once */
@@ -87,6 +96,7 @@ typedef struct DFLTCC_WORK
     BYTE         pb [ DFLTCC_PB_SIZE ];             /* Copy of the parameter block */
     BYTE         in [ DFLTCC_PEND + DFLTCC_CHUNK ]; /* Pending and new input       */
     BYTE         win[ DFLTCC_HIST + DFLTCC_CHUNK ]; /* History, uncompressed data  */
+    BYTE         out[ DFLTCC_OUT_SIZE ];            /* Compressed data             */
     DFLTCC_DHT   dht;
     DFLTCC_LZ    lz;
     DFLTCC_XPND  x;
@@ -111,11 +121,13 @@ static DFLTCC_WORK* dfltcc_get_work( REGS* regs )
 #define CSB_PHASE           0           /* DFLTCC_BOUNDARY, ...      */
 #define CSB_FLAGS           1
 #define CSB_BFINAL          0x80        /* Last block of the set     */
+#define CSB_EOB             0x40        /* CMPR: EOB already stored  */
 #define CSB_STORED          2           /* Bytes left, stored block  */
 #define CSB_MLEN            4           /* Bytes left, string copy   */
 #define CSB_MDIST           6           /* Distance of that string   */
 #define CSB_NPEND           8           /* Number of pending bytes   */
-#define CSB_SUB             10          /* XPND: bits already used   */
+#define CSB_SUB             10          /* XPND: bits already used,  */
+                                        /* CMPR: bits in the last one*/
 #define CSB_PEND            16          /* Pending bytes             */
 
 /* Save the state of XPND, where the pending bytes are input which   */
@@ -326,6 +338,151 @@ static void ARCH_DEP( dfltcc_gdht )( DFLTCC_WORK* w, int r2, REGS* regs )
 }
 
 /*-------------------------------------------------------------------*/
+/* DFLTCC-CMPR: Compress                                             */
+/*-------------------------------------------------------------------*/
+static void ARCH_DEP( dfltcc_cmpr )( DFLTCC_WORK* w, int r1, int r2, int r3, REGS* regs )
+{
+    BYTE*        pb    = w->pb;
+    BYTE*        csb   = pb + DFLTCC_CSB;
+    VADR         addr1 = GR_A( r1, regs ), addr2 = GR_A( r2, regs );
+    U64          len1  = GR_A( r1 + 1, regs ), len2 = GR_A( r2 + 1, regs );
+    U32          src   = (U32)(len2 < DFLTCC_CHUNK ? len2 : DFLTCC_CHUNK);
+    U32          hist, i, n, npend, used, cdhtl = PB_CDHTL( pb );
+    U64          start;
+    bool         eob   = false, done = false;
+    int          rc, cc, len;
+    U16          eobs;
+    DFLTCC_CMPR  c;
+    const DFLTCC_HUFF*  ll = &w->dht.ll;
+
+    if (!PB_HTT( pb ))
+        dfltcc_dht_fixed( &w->dht );
+    else
+    {
+        if (cdhtl < 42 || cdhtl > 2283)
+            rc = 0x21;
+        else if ((rc = dfltcc_dht_parse( pb + PB_CDHT, 0, cdhtl, &w->dht, &used )) < 0
+              || (!rc && used != cdhtl))
+            rc = 0x2F;
+        if (rc)
+        {
+            ARCH_DEP( dfltcc_invalid )( pb, rc, regs );
+            return;
+        }
+    }
+
+    memset( &c, 0, sizeof( c ));
+    c.win    = w->win;
+    c.out    = w->out;
+    c.dht    = &w->dht;
+    c.lz     = &w->lz;
+    c.cap    = (len1 < DFLTCC_OUT_SIZE ? len1 : DFLTCC_OUT_SIZE) * 8;
+    c.bitpos = start = PB_NT( pb ) ? 0 : PB_SBB( pb );
+    c.pos    = hist  = ARCH_DEP( dfltcc_load_history )( w->win, pb, r2, r3, regs );
+    c.end    = hist + src;
+    ARCH_DEP( dfltcc_fetch )( w->win + hist, addr2, src, r2, regs );
+    if (start)                          /* Bits of the previous block   */
+        ARCH_DEP( dfltcc_fetch )( w->out, addr1, 1, r1, regs );
+
+    if (PB_CF( pb ))
+    {
+        /* Resume: first the bits which did not fit. Never a header,    */
+        /* not even with BCF = 0                                        */
+        npend = fetch_hw( csb + CSB_NPEND );
+        n     = csb[ CSB_SUB ];
+        eob   = csb[ CSB_FLAGS ] & CSB_EOB;
+        if (npend > DFLTCC_PEND || n > 7)
+        {
+            ARCH_DEP( dfltcc_invalid )( pb, 0xFF, regs );
+            return;
+        }
+        for (i=0; i < npend; i++)
+        {
+            len = i == npend - 1 && n ? (int) n : 8;
+            dfltcc_put( c.out, &c.bitpos, csb[ CSB_PEND + i ] & ((1 << len) - 1), len );
+        }
+    }
+    else if (PB_NT( pb ) || !PB_BCF( pb ))
+    {
+        dfltcc_put( c.out, &c.bitpos, PB_BHF( pb ) ? 1 : 0, 1 );
+        dfltcc_put( c.out, &c.bitpos, PB_HTT( pb ) ? 2 : 1, 2 );
+        if (PB_HTT( pb ))
+            for (i=0; i < cdhtl; i += n)
+            {
+                n = cdhtl - i < 8 ? cdhtl - i : 8;
+                dfltcc_put( c.out, &c.bitpos, pb[ PB_CDHT + i/8 ] & ((1 << n) - 1), (int) n );
+            }
+    }
+
+    rc   = dfltcc_compress( &c );
+    used = c.pos - hist;
+
+    if (rc == DC_ERROR && !used && c.bitpos == start)
+    {
+        ARCH_DEP( dfltcc_invalid )( pb, c.oesc, regs );
+        return;
+    }
+
+    if (rc == DC_DONE && used == len2)
+    {
+        if (PB_BCC( pb ) && !eob && c.bitpos < c.cap)
+        {
+            dfltcc_put( c.out, &c.bitpos, ll->code[ DFLTCC_EOB ], ll->len[ DFLTCC_EOB ] );
+            eob = true;
+        }
+        done = (eob || !PB_BCC( pb )) && c.bitpos <= c.cap;
+    }
+
+    cc = rc == DC_ERROR ? 2 : done ? 0 : c.bitpos >= c.cap ? 1 : 3;
+
+    if (cc)
+    {
+        memset( csb, 0, CSB_PEND + DFLTCC_PEND );
+        csb[ CSB_FLAGS ] = eob ? CSB_EOB : 0;
+        if (c.bitpos > c.cap)
+        {
+            npend = (U32)((c.bitpos - c.cap + 7) / 8);
+            csb[ CSB_SUB ] = (BYTE)(c.bitpos & 7);
+            store_hw( csb + CSB_NPEND, (U16) npend );
+            memcpy( csb + CSB_PEND, c.out + c.cap / 8, npend );
+        }
+    }
+    if (c.bitpos > c.cap)
+        c.bitpos = c.cap;
+    n = (U32)((c.bitpos + 7) / 8);      /* Including the last, partial byte */
+
+    /* From here on there must not be any access exception */
+    ARCH_DEP( dfltcc_check_store  )( addr1, n, r1, regs );
+    ARCH_DEP( dfltcc_save_history )( false, w->win + hist, used, pb, r3, regs );
+
+    ARCH_DEP( dfltcc_store )( c.out, addr1, n, r1, regs );
+    dfltcc_update_check( pb, w->win + hist, used );
+    ARCH_DEP( dfltcc_save_history )( true,  w->win + hist, used, pb, r3, regs );
+
+    PB_MVN ( pb ) = DFLTCC_MODEL;
+    PB_OESC( pb ) = (BYTE) c.oesc;
+    SET_PB_CF ( pb, cc ? 1 : 0 );
+    pb[16] &= 0x7F;                                 /* NT = 0        */
+    SET_PB_SBB( pb, (int)(c.bitpos & 7) );
+
+    /* The EOB symbol, with its first bit leftmost */
+    len = ll->len[ DFLTCC_EOB ];
+    for (eobs=0, i=0; i < (U32) len; i++)
+        eobs |= (U16)((ll->code[ DFLTCC_EOB ] >> i & 1) << (15 - i));
+    store_hw( pb + PB_EOBS, (U16)((fetch_hw( pb + PB_EOBS ) & 1) | eobs) );
+    SET_PB_FIELD( pb, PB_EOBS + 2, 0xF0, len << 4 );
+
+    ARCH_DEP( dfltcc_store )( pb, GR_A( 1, regs ), DFLTCC_PB_SIZE, 1, regs );
+
+    n = (U32)(c.bitpos / 8);
+    SET_GR_A( r1,     regs, (addr1 + n   ) & ADDRESS_MAXWRAP( regs ));
+    SET_GR_A( r1 + 1, regs, len1 - n );
+    SET_GR_A( r2,     regs, (addr2 + used) & ADDRESS_MAXWRAP( regs ));
+    SET_GR_A( r2 + 1, regs, len2 - used );
+    regs->psw.cc = cc;
+}
+
+/*-------------------------------------------------------------------*/
 /* DFLTCC-XPND: Expand                                               */
 /*-------------------------------------------------------------------*/
 static void ARCH_DEP( dfltcc_xpnd )( DFLTCC_WORK* w, int r1, int r2, int r3, REGS* regs )
@@ -457,7 +614,7 @@ static void ARCH_DEP( dfltcc_qaf )( REGS* regs )
 {
     BYTE pb[ DFLTCC_QAF_SIZE ] = {0};
 
-    pb[0]  = 0x80 >> DFLTCC_FC_QAF | 0x80 >> DFLTCC_FC_GDHT | 0x80 >> DFLTCC_FC_XPND;
+    pb[0]  = 0x80 >> DFLTCC_FC_QAF | 0x80 >> DFLTCC_FC_GDHT | 0x80 >> DFLTCC_FC_CMPR | 0x80 >> DFLTCC_FC_XPND;
     pb[24] = 0x80;                      /* Parameter block format 0  */
 
     ARCH_DEP( vstorec )( pb, sizeof( pb ) - 1,
@@ -482,11 +639,12 @@ DEF_INST( deflate_conversion_call )
     TXFC_INSTR_CHECK( regs );
 
     fc   = regs->GR_L( 0 ) & 0x7F;
-    circ = fc == DFLTCC_FC_XPND && (regs->GR_L( 0 ) & DFLTCC_HBT_CIRC);
+    circ = (fc == DFLTCC_FC_CMPR || fc == DFLTCC_FC_XPND) && (regs->GR_L( 0 ) & DFLTCC_HBT_CIRC);
 
     /* The checks are in the order of their architected priority     */
     if (0
-        || (fc != DFLTCC_FC_QAF && fc != DFLTCC_FC_GDHT && fc != DFLTCC_FC_XPND)
+        || (fc != DFLTCC_FC_QAF  && fc != DFLTCC_FC_GDHT &&
+            fc != DFLTCC_FC_CMPR && fc != DFLTCC_FC_XPND)
         || !r1 || (r1 & 1)
         || !r2 || (r2 & 1)
         || r3 < 2
@@ -529,6 +687,12 @@ DEF_INST( deflate_conversion_call )
         return;
     }
 
+    if (fc == DFLTCC_FC_CMPR && !GR_A( r1 + 1, regs ))
+    {
+        regs->psw.cc = 1;
+        return;
+    }
+
     if (!PB_NT( w->pb ) && PB_HL( w->pb ) > DFLTCC_HIST)
     {
         ARCH_DEP( dfltcc_invalid )( w->pb, 0x02, regs );
@@ -539,7 +703,10 @@ DEF_INST( deflate_conversion_call )
     if (circ)
         PER_ZEROADDR_CHECK( regs, r3 );
 
-    ARCH_DEP( dfltcc_xpnd )( w, r1, r2, circ ? r3 : 0, regs );
+    if (fc == DFLTCC_FC_CMPR)
+        ARCH_DEP( dfltcc_cmpr )( w, r1, r2, circ ? r3 : 0, regs );
+    else
+        ARCH_DEP( dfltcc_xpnd )( w, r1, r2, circ ? r3 : 0, regs );
 }
 
 #endif /* defined( FEATURE_151_DEFLATE_CONV_FACILITY ) */

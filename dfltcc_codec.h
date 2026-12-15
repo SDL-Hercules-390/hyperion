@@ -536,11 +536,19 @@ static int dfltcc_dist_sym( uint32_t dist )             /* 0 to 29   */
 /* Generation of a dynamic-Huffman table                             */
 /*-------------------------------------------------------------------*/
 
-/* Add "n" bits to a zeroed buffer                                   */
+/* Add the rightmost "n" bits of "v", where the others must be zero  */
 static void dfltcc_put( uint8_t* out, uint64_t* pos, uint32_t v, int n )
 {
-    for (; n > 0; n--, v >>= 1, (*pos)++)
-        out[ *pos >> 3 ] |= (uint8_t)((v & 1) << (*pos & 7));
+    int  used, k;
+
+    for (; n > 0; n -= k, v >>= k, *pos += k)
+    {
+        uint8_t*  p = out + (*pos >> 3);
+
+        used = (int)(*pos & 7);
+        k = 8 - used < n ? 8 - used : n;
+        *p = (uint8_t)((*p & ((1 << used) - 1)) | v << used);
+    }
 }
 
 /* Code lengths of a complete tree, for at least two used symbols    */
@@ -657,6 +665,66 @@ static uint32_t dfltcc_gdht( DFLTCC_LZ* lz, const uint8_t* src, uint32_t len,
             dfltcc_put( cdht, &bits, rep[i], sym[i] == 16 ? 2 : sym[i] == 17 ? 3 : 7 );
     }
     return (uint32_t) bits;
+}
+
+/*-------------------------------------------------------------------*/
+/* Compression                                                       */
+/*-------------------------------------------------------------------*/
+typedef struct DFLTCC_CMPR
+{
+    const uint8_t*     win;             /* History, then the source  */
+    uint32_t           pos, end;        /* Next byte, end of source  */
+    uint8_t*           out;             /* Compressed data           */
+    uint64_t           bitpos, cap;     /* Next bit, bits that fit   */
+    const DFLTCC_DHT*  dht;
+    DFLTCC_LZ*         lz;
+    int                oesc;            /* Reason of DC_ERROR        */
+}
+DFLTCC_CMPR;
+
+enum { DC_DONE, DC_NEEDOUT, DC_ERROR };
+
+/* Compress until the end of the source or until "cap" is reached.   */
+/* The last symbol may exceed "cap": up to 48 bits.                  */
+static int dfltcc_compress( DFLTCC_CMPR* c )
+{
+    const DFLTCC_HUFF*  ll   = &c->dht->ll;
+    const DFLTCC_HUFF*  dist = &c->dht->dist;
+
+    dfltcc_lz_init( c->lz, c->win );
+
+    while (c->pos < c->end)
+    {
+        uint32_t  d = 0, n;
+        int       ls, ds, lit = c->win[ c->pos ];
+
+        if (c->bitpos >= c->cap)
+            return DC_NEEDOUT;
+
+        if ((n = dfltcc_lz_match( c->lz, c->pos, c->end, &d )))
+        {
+            ls = dfltcc_len_sym( n );
+            ds = dfltcc_dist_sym( d );
+            if (ll->len[ 257 + ls ] && dist->len[ ds ])
+            {
+                dfltcc_put( c->out, &c->bitpos, ll->code[ 257 + ls ], ll->len[ 257 + ls ] );
+                dfltcc_put( c->out, &c->bitpos, n - dfltcc_len_base[ ls ], dfltcc_len_extra[ ls ] );
+                dfltcc_put( c->out, &c->bitpos, dist->code[ ds ], dist->len[ ds ] );
+                dfltcc_put( c->out, &c->bitpos, d - dfltcc_dist_base[ ds ], dfltcc_dist_extra[ ds ] );
+                c->pos += n;
+                continue;
+            }
+        }
+
+        if (!ll->len[ lit ])
+        {
+            c->oesc = 0x31;
+            return DC_ERROR;
+        }
+        dfltcc_put( c->out, &c->bitpos, ll->code[ lit ], ll->len[ lit ] );
+        c->pos++;
+    }
+    return DC_DONE;
 }
 
 /*-------------------------------------------------------------------*/
