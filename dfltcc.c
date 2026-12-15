@@ -37,6 +37,7 @@
 #define DFLTCC_HBT_CIRC     0x80        /* Circular history buffer   */
 
 #define DFLTCC_QAF_SIZE     32          /* Query parameter block     */
+#define DFLTCC_GDHT_SIZE    384         /* GDHT parameter block      */
 #define DFLTCC_PB_SIZE      1536        /* CMPR/XPND parameter block */
 #define DFLTCC_CSB          384         /* Continuation-state buffer */
 
@@ -50,6 +51,7 @@
 #define PB_CF( _pb )        ((_pb)[ 7] & 0x01)
 #define PB_NT( _pb )        ((_pb)[16] & 0x80)
 #define PB_CVT( _pb )       ((_pb)[16] & 0x20)
+#define PB_DHTGC( _pb )     ((_pb)[17] & 0x20)
 #define PB_SBB( _pb )       ((_pb)[18] & 0x07)
 #define PB_OESC( _pb )      ((_pb)[19])
 #define PB_HL( _pb )        fetch_hw( (_pb) + 44 )
@@ -86,6 +88,7 @@ typedef struct DFLTCC_WORK
     BYTE         in [ DFLTCC_PEND + DFLTCC_CHUNK ]; /* Pending and new input       */
     BYTE         win[ DFLTCC_HIST + DFLTCC_CHUNK ]; /* History, uncompressed data  */
     DFLTCC_DHT   dht;
+    DFLTCC_LZ    lz;
     DFLTCC_XPND  x;
 }
 DFLTCC_WORK;
@@ -302,6 +305,27 @@ static void ARCH_DEP( dfltcc_invalid )( BYTE* pb, int oesc, REGS* regs )
 }
 
 /*-------------------------------------------------------------------*/
+/* DFLTCC-GDHT: Generate Dynamic-Huffman Table                       */
+/*-------------------------------------------------------------------*/
+static void ARCH_DEP( dfltcc_gdht )( DFLTCC_WORK* w, int r2, REGS* regs )
+{
+    BYTE*  pb  = w->pb;
+    U64    len = GR_A( r2 + 1, regs );
+
+    if (len > DFLTCC_HIST)              /* The rest is not accessed  */
+        len = DFLTCC_HIST;
+    ARCH_DEP( dfltcc_fetch )( w->win, GR_A( r2, regs ), (U32) len, r2, regs );
+
+    len = dfltcc_gdht( &w->lz, w->win, (U32) len, PB_DHTGC( pb ) ? 1 : 0, pb + PB_CDHT );
+    SET_PB_CDHTL( pb, (U16) len );
+    PB_MVN ( pb ) = DFLTCC_MODEL;
+    PB_OESC( pb ) = 0;
+
+    ARCH_DEP( dfltcc_store )( pb, GR_A( 1, regs ), DFLTCC_GDHT_SIZE, 1, regs );
+    regs->psw.cc = 0;
+}
+
+/*-------------------------------------------------------------------*/
 /* DFLTCC-XPND: Expand                                               */
 /*-------------------------------------------------------------------*/
 static void ARCH_DEP( dfltcc_xpnd )( DFLTCC_WORK* w, int r1, int r2, int r3, REGS* regs )
@@ -433,7 +457,7 @@ static void ARCH_DEP( dfltcc_qaf )( REGS* regs )
 {
     BYTE pb[ DFLTCC_QAF_SIZE ] = {0};
 
-    pb[0]  = 0x80 >> DFLTCC_FC_QAF | 0x80 >> DFLTCC_FC_XPND;
+    pb[0]  = 0x80 >> DFLTCC_FC_QAF | 0x80 >> DFLTCC_FC_GDHT | 0x80 >> DFLTCC_FC_XPND;
     pb[24] = 0x80;                      /* Parameter block format 0  */
 
     ARCH_DEP( vstorec )( pb, sizeof( pb ) - 1,
@@ -449,6 +473,7 @@ DEF_INST( deflate_conversion_call )
     int  r1, r2, r3, m4;                /* Values of R and M fields  */
     int  fc;                            /* Function code             */
     bool circ;                          /* Circular history buffer   */
+    U32  size;                          /* Parameter block size      */
     DFLTCC_WORK*  w;                    /* Work area                 */
 
     RRF_RM( inst, regs, r1, r2, r3, m4 );
@@ -461,7 +486,7 @@ DEF_INST( deflate_conversion_call )
 
     /* The checks are in the order of their architected priority     */
     if (0
-        || (fc != DFLTCC_FC_QAF && fc != DFLTCC_FC_XPND)
+        || (fc != DFLTCC_FC_QAF && fc != DFLTCC_FC_GDHT && fc != DFLTCC_FC_XPND)
         || !r1 || (r1 & 1)
         || !r2 || (r2 & 1)
         || r3 < 2
@@ -484,8 +509,9 @@ DEF_INST( deflate_conversion_call )
         return;
     }
 
-    ARCH_DEP( dfltcc_fetch       )( w->pb, GR_A( 1, regs ), DFLTCC_PB_SIZE, 1, regs );
-    ARCH_DEP( dfltcc_check_store )(        GR_A( 1, regs ), DFLTCC_PB_SIZE, 1, regs );
+    size = fc == DFLTCC_FC_GDHT ? DFLTCC_GDHT_SIZE : DFLTCC_PB_SIZE;
+    ARCH_DEP( dfltcc_fetch       )( w->pb, GR_A( 1, regs ), size, 1, regs );
+    ARCH_DEP( dfltcc_check_store )(        GR_A( 1, regs ), size, 1, regs );
 
     if (PB_FORMAT( w->pb ))
     {
@@ -493,8 +519,15 @@ DEF_INST( deflate_conversion_call )
         return;
     }
 
-    if (!GR_A( r2 + 1, regs ) && !PB_CF( w->pb ))
+    if (!GR_A( r2 + 1, regs ) && (fc == DFLTCC_FC_GDHT || !PB_CF( w->pb )))
         ARCH_DEP( program_interrupt )( regs, PGM_SPECIFICATION_EXCEPTION );
+
+    if (fc == DFLTCC_FC_GDHT)
+    {
+        PER_ZEROADDR_LCHECK( regs, r2, r2 + 1 );
+        ARCH_DEP( dfltcc_gdht )( w, r2, regs );
+        return;
+    }
 
     if (!PB_NT( w->pb ) && PB_HL( w->pb ) > DFLTCC_HIST)
     {

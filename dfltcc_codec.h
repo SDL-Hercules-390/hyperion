@@ -458,6 +458,208 @@ static int dfltcc_expand( DFLTCC_XPND* x )
 }
 
 /*-------------------------------------------------------------------*/
+/* Duplicate strings, found with chains of 3 byte hashes             */
+/*-------------------------------------------------------------------*/
+#define DFLTCC_HASHBITS     13
+#define DFLTCC_MAXCHAIN     32          /* Candidates to examine     */
+
+typedef struct DFLTCC_LZ
+{
+    const uint8_t*  win;                /* History, then the source  */
+    uint32_t        next;               /* Next position to add      */
+    uint32_t        head[ 1 << DFLTCC_HASHBITS ];  /* Position + 1   */
+    uint32_t        prev[ DFLTCC_HIST + DFLTCC_CHUNK ];
+}
+DFLTCC_LZ;
+
+static void dfltcc_lz_init( DFLTCC_LZ* lz, const uint8_t* win )
+{
+    lz->win  = win;
+    lz->next = 0;
+    memset( lz->head, 0, sizeof( lz->head ));
+}
+
+/* Find the longest string for "pos", which must not decrease from   */
+/* one call to the next. Returns 0 or the length, 3 to 258.          */
+static uint32_t dfltcc_lz_match( DFLTCC_LZ* lz, uint32_t pos, uint32_t end, uint32_t* dist )
+{
+    const uint8_t*  w   = lz->win;
+    uint32_t        max = end - pos < 258 ? end - pos : 258;
+    uint32_t        best = 2, p, n, h = 0;
+    int             chain = DFLTCC_MAXCHAIN;
+
+    if (max < 3)
+        return 0;
+
+    for (; lz->next <= pos; lz->next++)
+    {
+        p = lz->next;
+        h = (w[p] | (uint32_t) w[p+1] << 8 | (uint32_t) w[p+2] << 16)
+          * 0x9E3779B1u >> (32 - DFLTCC_HASHBITS);
+        lz->prev[p] = lz->head[h];
+        lz->head[h] = p + 1;
+    }
+
+    for (p = lz->prev[ pos ]; p && pos - (p-1) <= DFLTCC_HIST && chain--; p = lz->prev[ p-1 ])
+    {
+        const uint8_t*  q = w + p - 1;
+
+        if (q[ best ] != w[ pos + best ])
+            continue;
+        for (n=0; n < max && q[n] == w[ pos + n ]; n++);
+        if (n > best)
+        {
+            best  = n;
+            *dist = pos - (p-1);
+            if (n == max)
+                break;
+        }
+    }
+    return best > 2 ? best : 0;
+}
+
+static int dfltcc_len_sym( uint32_t len )               /* 0 to 28   */
+{
+    int  s = 28;
+    while (dfltcc_len_base[s] > len) s--;
+    return s;
+}
+
+static int dfltcc_dist_sym( uint32_t dist )             /* 0 to 29   */
+{
+    int  s = 29;
+    while (dfltcc_dist_base[s] > dist) s--;
+    return s;
+}
+
+/*-------------------------------------------------------------------*/
+/* Generation of a dynamic-Huffman table                             */
+/*-------------------------------------------------------------------*/
+
+/* Add "n" bits to a zeroed buffer                                   */
+static void dfltcc_put( uint8_t* out, uint64_t* pos, uint32_t v, int n )
+{
+    for (; n > 0; n--, v >>= 1, (*pos)++)
+        out[ *pos >> 3 ] |= (uint8_t)((v & 1) << (*pos & 7));
+}
+
+/* Code lengths of a complete tree, for at least two used symbols    */
+static void dfltcc_huff_lengths( const uint32_t* freq, int n, int limit, uint8_t* len )
+{
+    uint32_t  f[ DFLTCC_NLL ], w[ 2 * DFLTCC_NLL ];
+    uint16_t  up[ 2 * DFLTCC_NLL ];
+    int       i, j, k, nodes, longest;
+
+    memcpy( f, freq, n * sizeof( f[0] ));
+    do
+    {
+        memcpy( w, f, n * sizeof( w[0] ));
+        for (nodes = n; ; nodes++)
+        {
+            /* Join the two nodes with the lowest weights (0 = joined or unused) */
+            for (i = j = -1, k=0; k < nodes; k++)
+            {
+                if (!w[k])
+                    continue;
+                if      (i < 0 || w[k] < w[i]) j = i, i = k;
+                else if (j < 0 || w[k] < w[j]) j = k;
+            }
+            if (j < 0)
+                break;
+            w[ nodes ] = w[i] + w[j];
+            w[i] = w[j] = 0;
+            up[i] = up[j] = (uint16_t) nodes;
+        }
+
+        for (longest=0, k=0; k < n; k++)
+        {
+            j = 0;
+            if (f[k])
+                for (i=k; i != nodes - 1; i = up[i]) j++;
+            len[k] = (uint8_t) j;
+            if (j > longest)
+                longest = j;
+            f[k] = (f[k] + 1) / 2;      /* for the next try, if any  */
+        }
+    }
+    while (longest > limit);
+}
+
+/* Generate a table for "len" bytes and return its length in bits    */
+static uint32_t dfltcc_gdht( DFLTCC_LZ* lz, const uint8_t* src, uint32_t len,
+                             int nonuniversal, uint8_t* cdht )
+{
+    uint32_t  f[ 286 ], fd[ 30 ], fc[ DFLTCC_NCL ] = {0};
+    uint32_t  pos, n, dist = 0;
+    uint64_t  bits = 0;
+    uint8_t   lens[ 286 + 30 ], sym[ 286 + 30 ], rep[ 286 + 30 ];
+    int       i, k, nsym = 0, ncl = DFLTCC_NCL;
+    DFLTCC_HUFF  cl;
+
+    for (i=0; i < 286; i++) f [i] = i < 256 && nonuniversal ? 0 : 1;
+    for (i=0; i < 30;  i++) fd[i] = 1;
+
+    dfltcc_lz_init( lz, src );
+    for (pos=0; pos < len; pos += n)
+        if ((n = dfltcc_lz_match( lz, pos, len, &dist )))
+        {
+            f [ 257 + dfltcc_len_sym( n ) ]++;
+            fd[ dfltcc_dist_sym( dist )   ]++;
+        }
+        else
+        {
+            f[ src[ pos ] ]++;
+            n = 1;
+        }
+
+    dfltcc_huff_lengths( f,  286, 15, lens );
+    dfltcc_huff_lengths( fd, 30,  15, lens + 286 );
+
+    /* Run-length encoding of the code lengths */
+    for (i=0; i < 286 + 30; i += k, nsym++)
+    {
+        for (k=1; i + k < 286 + 30 && lens[i+k] == lens[i] && k < 138; k++);
+
+        if (!lens[i] && k >= 3)
+        {
+            sym[ nsym ] = k < 11 ? 17 : 18;
+            rep[ nsym ] = (uint8_t)(k < 11 ? k - 3 : k - 11);
+        }
+        else if (i && lens[i] == lens[i-1] && k >= 3)
+        {
+            if (k > 6)
+                k = 6;
+            sym[ nsym ] = 16;
+            rep[ nsym ] = (uint8_t)(k - 3);
+        }
+        else
+        {
+            k = 1;
+            sym[ nsym ] = lens[i];
+        }
+        fc[ sym[ nsym ] ]++;
+    }
+
+    memset( &cl, 0, sizeof( cl ));
+    dfltcc_huff_lengths( fc, DFLTCC_NCL, 7, cl.len );
+    dfltcc_huff_build( &cl, DFLTCC_NCL );
+    while (ncl > 4 && !cl.len[ dfltcc_cl_order[ ncl - 1 ]])
+        ncl--;
+
+    memset( cdht, 0, DFLTCC_PEND );
+    dfltcc_put( cdht, &bits, 29 | 29 << 5 | (ncl - 4) << 10, 14 );
+    for (i=0; i < ncl; i++)
+        dfltcc_put( cdht, &bits, cl.len[ dfltcc_cl_order[i] ], 3 );
+    for (i=0; i < nsym; i++)
+    {
+        dfltcc_put( cdht, &bits, cl.code[ sym[i] ], cl.len[ sym[i] ] );
+        if (sym[i] > 15)
+            dfltcc_put( cdht, &bits, rep[i], sym[i] == 16 ? 2 : sym[i] == 17 ? 3 : 7 );
+    }
+    return (uint32_t) bits;
+}
+
+/*-------------------------------------------------------------------*/
 /* Check values, same conventions as crc32() and adler32() of zlib   */
 /*-------------------------------------------------------------------*/
 static uint32_t dfltcc_crc32( uint32_t crc, const uint8_t* p, size_t n )

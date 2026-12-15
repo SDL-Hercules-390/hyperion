@@ -292,8 +292,73 @@ static void t_fuzz( void )
     CHECK( ok > 1000 );                         /* not vacuous       */
 }
 
+/*------------------------- dynamic tables --------------------------*/
+
+static int full( const uint8_t* len, int n, int limit )     /* complete tree? */
+{
+    int i, sum = 0;
+    for (i = 0; i < n; i++)
+        if (len[i]) { CHECK( len[i] <= limit ); sum += 1 << (15 - len[i]); }
+    return sum == 1 << 15;
+}
+
+static DFLTCC_LZ lz;
+
+static void gdht1( const uint8_t* p, uint32_t n, int nonuniv )
+{
+    static const int order[19] = { 16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15 };
+    uint8_t cdht[ DFLTCC_PEND ], cl[19], seen[256] = {0};
+    DFLTCC_DHT dht;
+    uint32_t i, used = 0, cdhtl, hdr;
+
+    memset( cdht, 0xFF, sizeof( cdht ));
+    cdhtl = dfltcc_gdht( &lz, p, n, nonuniv, cdht );
+    CHECK( cdhtl >= 42 && cdhtl <= 2283 );
+    CHECK( dfltcc_dht_parse( cdht, 0, cdhtl, &dht, &used ) == 0 && used == cdhtl );
+    for (i = cdhtl; i < DFLTCC_PEND * 8; i++) CHECK( !(cdht[i / 8] >> (i % 8) & 1) );
+
+    hdr = cdht[0] | cdht[1] << 8;
+    CHECK( (hdr & 31) == 29 && (hdr >> 5 & 31) == 29 );
+    memset( cl, 0, sizeof( cl ));
+    for (i = 0; i < (hdr >> 10 & 15) + 4; i++)
+        cl[ order[i] ] = (uint8_t) (dfltcc_peek( cdht, 14 + 3 * i, cdhtl ) & 7);
+    CHECK( full( cl, 19, 7 ) && full( dht.ll.len, 286, 15 ) && full( dht.dist.len, 30, 15 ));
+
+    for (i = 0; i < n; i++) seen[ p[i] ] = 1;
+    for (i = 0; i < 256; i++)
+        if (!nonuniv) CHECK( dht.ll.len[i] ); else if (!seen[i]) CHECK( !dht.ll.len[i] );
+    for (i = 256; i < 286; i++) CHECK( dht.ll.len[i] );
+    for (i = 0; i < 30; i++)    CHECK( dht.dist.len[i] );
+}
+
+static void t_gdht( void )
+{
+    int kind, nu, i, j;
+    uint32_t f[286], a, b, t;
+    uint8_t len[286], *p;
+
+    for (nu = 0; nu < 2; nu++)
+        for (kind = K_ONE; kind < K_LAST; kind++)
+        {
+            size_t n;
+            p = make_data( kind, &n );
+            gdht1( p, (uint32_t) (n < 32768 ? n : 32768), nu );
+            free( p );
+        }
+
+    /* Fibonacci frequencies need codes longer than the limits */
+    for (i = 2; i <= 30; i++)
+    {
+        memset( f, 0, sizeof( f ));
+        for (a = b = 1, j = 0; j < i; j++) { f[j] = a; t = a + b; a = b; b = t; }
+        dfltcc_huff_lengths( f, 286, 15, len );  CHECK( full( len, 286, 15 ));
+        if (i <= 19) { dfltcc_huff_lengths( f, 19, 7, len ); CHECK( full( len, 19, 7 )); }
+    }
+}
+
 int main( void )
 {
+    t_gdht();
     t_checks();
     t_roundtrip();
     t_split();
