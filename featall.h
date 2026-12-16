@@ -75,6 +75,8 @@
 #define DEF_TOD_UPDATE_USECS         50 /* Def TOD updt freq (usecs) */
 #define MAX_TOD_UPDATE_USECS     999999 /* Max TOD updt freq (usecs) */
 
+#define MAX_SYNC_SPINS           100000 /* Max SYNCSPIN value        */
+
 #define MAX_DEVICE_THREAD_IDLE_SECS 300 /* 5 Minute thread timeout   */
 //efine OPTION_LONG_HOSTINFO            /* Detailed host & logo info */
 #undef  OPTION_FOOTPRINT_BUFFER /* 2048 ** Size must be a power of 2 */

@@ -234,6 +234,38 @@ static inline void synchronize_cpus( REGS* regs, const char* location )
         }
     }
 
+    /* Give the active processors a moment to reach their sync point
+     * while we keep holding intlock: none that has turned on intwait
+     * can go on before we release it. Never wait forever, as one may
+     * be waiting for a lock whose owner is waiting for intlock.
+     */
+    if (n && mask && sysblk.sync_spins)
+    {
+        int spins = sysblk.sync_spins;
+
+        sysblk.sync_parking = true;
+
+        for (i=0; mask && i < sysblk.hicpu; ++i)
+        {
+            if (mask & CPU_BIT( i ))
+            {
+                i_regs = sysblk.regs[i];
+
+                while (!AT_SYNCPOINT( i_regs ) && spins > 0)
+                {
+                    CPU_RELAX();
+                    --spins;
+                }
+
+                if (AT_SYNCPOINT( i_regs ))
+                    mask ^= CPU_BIT( i );
+            }
+        }
+
+        if (mask)
+            sysblk.sync_parking = false;
+    }
+
     /* If any interrupts are pending with active processors, other than
      * self, open an interrupt window for those processors prior to
      * considering self as synchronized.
@@ -255,8 +287,10 @@ static inline void synchronize_cpus( REGS* regs, const char* location )
     }
     /* All active processors other than self, are now waiting at their
      * respective sync point. We may now safely proceed doing whatever
-     * it is we need to do.
+     * it is we need to do. (The sync: see everything that they stored
+     * before they turned on intwait.)
      */
+    HARDWARE_SYNC();
 }
 
 /*-------------------------------------------------------------------*/
@@ -379,7 +413,18 @@ static inline void Interrupt_Lock_Obtained( REGS* regs, const char* location )
 static inline void Obtain_Interrupt_Lock( REGS* regs, const char* location )
 {
     if (regs)
+    {
+        int spins = sysblk.sync_spins;
+
+        /* All our storage accesses must be done before we claim to be
+           at a sync point: see synchronize_cpus */
+        HARDWARE_SYNC();
         HOSTREGS->intwait = true;
+
+        /* Try not to fall asleep if the lock will soon be released */
+        while (sysblk.sync_parking && spins-- > 0)
+            CPU_RELAX();
+    }
     hthread_obtain_lock( &sysblk.intlock, location );
     Interrupt_Lock_Obtained( regs, location );
 }
@@ -406,6 +451,8 @@ static inline void Release_Interrupt_Lock( REGS* regs, const char* location )
     UNREFERENCED( regs );
     sysblk.intowner = LOCK_OWNER_NONE;
     hthread_release_lock( &sysblk.intlock, location );
+    if (sysblk.sync_parking)
+        sysblk.sync_parking = false;
 }
 
 /*-------------------------------------------------------------------*/

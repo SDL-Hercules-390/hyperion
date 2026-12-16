@@ -971,14 +971,12 @@ inline int cmpxchg16(U64 *old1, U64 *old2, U64 new1, U64 new2, volatile void *pt
 /*-------------------------------------------------------------------*/
 /*                      Hardware Sync                                */
 /*-------------------------------------------------------------------*/
-#if defined( OPTION_HARDWARE_SYNC_ALL ) || defined( OPTION_HARDWARE_SYNC_BCR_ONLY )
-  #if defined( _MSVC_ )
-    #pragma intrinsic              ( _mm_mfence )
-    #define HARDWARE_SYNC()          _mm_mfence()
-  #else // gcc presumed
-    #define HARDWARE_SYNC()         __sync_synchronize()
-  #endif // (which compiler)
-#endif
+#if defined( _MSVC_ )
+  #pragma intrinsic                ( _mm_mfence )
+  #define HARDWARE_SYNC()            _mm_mfence()
+#else // gcc presumed
+  #define HARDWARE_SYNC()           __sync_synchronize()
+#endif // (which compiler)
 
 /*-------------------------------------------------------------------*/
 /*            Tell the host CPU that this is a spin loop             */
