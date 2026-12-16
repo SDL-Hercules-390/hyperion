@@ -589,6 +589,7 @@ EXTRA_DIST =                    \
      str-001-clst.pdf           \
      str-001-mvst.pdf           \
      str-001-srst.pdf           \
+     synccpu.tst                \
      TRE-01-basic.asm           \
      TRE-01-basic.core          \
      TRE-01-basic.list          \
