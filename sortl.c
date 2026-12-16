@@ -420,6 +420,15 @@ static void ARCH_DEP( sortl_sort )( SORTL_WORK* w, REGS* regs )
         if (w->nout + len > SORTL_WINDOW || w->nold + 2 * SORTL_OLD > SORTL_WINDOW)
             ARCH_DEP( sortl_commit )( w, true, regs );
 
+        /* Fewer than 4K more bytes can be stored after a PER storage-
+           alteration event. All that was sorted is already stored if
+           the event comes from this commit or from loading a record */
+        if (OPEN_IC_PER_SA( regs ))
+        {
+            regs->psw.cc = 3;
+            return;
+        }
+
         if (new_list)
         {
             if (w->open)
