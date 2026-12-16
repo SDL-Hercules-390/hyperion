@@ -788,4 +788,4 @@ syncspin 100001
 syncspin
 *Info HHC02203I SYNCSPIN      : 100000
 *Done nowait
-syncspin 0     # (reset back to default)
+syncspin 500   # (reset back to default)

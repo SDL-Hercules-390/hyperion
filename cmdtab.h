@@ -1987,8 +1987,8 @@
   "CPU has stopped accessing storage. n specifies how many times to check\n"    \
   "for that before going to sleep, which takes much longer.\n"                  \
   "\n"                                                                          \
-  "0 means always sleep. This may be better when there are more emulated\n"     \
-  "CPUs than host CPUs.\n"
+  "The default is "QSTR( DEF_SYNC_SPINS )". 0 means always sleep. Large values waste host CPU\n"     \
+  "time when there are more emulated CPUs than host CPUs.\n"
 
 #define timerint_cmd_desc       "Display or set timers update interval"
 #define timerint_cmd_help       \

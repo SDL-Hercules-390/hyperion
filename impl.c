@@ -1171,6 +1171,7 @@ int     rc;
     sysblk.pgminttr = OS_DEFAULT;
     sysblk.ostailor = OSTAILOR_DEFAULT;
 
+    sysblk.sync_spins = DEF_SYNC_SPINS;
     sysblk.timerint = DEF_TOD_UPDATE_USECS;
 
 #if defined( _FEATURE_073_TRANSACT_EXEC_FACILITY )

@@ -108,7 +108,7 @@ FISH TEST...
     <a href="#CONKPALV">CONKPALV</a>   (3,1,10)
     <a href="#LEGACYSENSEID">LEGACYSENSEID</a>   OFF
 
-    <a href="#SYNCSPIN">SYNCSPIN</a>   0
+    <a href="#SYNCSPIN">SYNCSPIN</a>   500
     <a href="#TIMERINT">TIMERINT</a>   DEFAULT
     <a href="#TODDRAG">TODDRAG</a>    1.0
     <a href="#DEVTMAX">DEVTMAX</a>    8
@@ -1757,8 +1757,8 @@ FISH TEST...
     how many times to check for that before going to sleep, which takes much
     longer.
     <p>
-    0 means always sleep. This may be better when there are more
-    emulated CPUs than host CPUs.
+    The default is 500. 0 means always sleep. Large values waste host
+    CPU time when there are more emulated CPUs than host CPUs.
     <p>
 
 <a name="TIMERINT"></a>
