@@ -244,6 +244,7 @@ static inline void synchronize_cpus( REGS* regs, const char* location )
         sysblk.syncing   = true;
 
         sysblk.intowner  = LOCK_OWNER_NONE;
+        while (sysblk.sync_mask) /* (the wait can end spuriously) */
         {
             hthread_wait_condition( &sysblk.all_synced_cond, &sysblk.intlock, location );
         }
@@ -388,12 +389,13 @@ static inline void Obtain_Interrupt_Lock( REGS* regs, const char* location )
 static inline int Try_Obtain_Interrupt_Lock( REGS* regs, const char* location )
 {
     int rc;
-    if (regs)
-        HOSTREGS->intwait = true;
     if ((rc = hthread_try_obtain_lock( &sysblk.intlock, location )) == 0)
+    {
+        /* intwait may only be changed to false while holding intlock */
+        if (regs)
+            HOSTREGS->intwait = true;
         Interrupt_Lock_Obtained( regs, location );
-    else if (regs)
-        HOSTREGS->intwait = false;
+    }
     return rc;
 }
 

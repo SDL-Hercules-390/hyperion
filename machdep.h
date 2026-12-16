@@ -980,4 +980,19 @@ inline int cmpxchg16(U64 *old1, U64 *old2, U64 new1, U64 new2, volatile void *pt
   #endif // (which compiler)
 #endif
 
+/*-------------------------------------------------------------------*/
+/*            Tell the host CPU that this is a spin loop             */
+/*-------------------------------------------------------------------*/
+#if defined( _MSVC_ ) && (defined( _M_IX86 ) || defined( _M_X64 ))
+  #define CPU_RELAX()               _mm_pause()
+#elif defined( _MSVC_ ) && defined( _M_ARM64 )
+  #define CPU_RELAX()               __yield()
+#elif defined( __i386__ ) || defined( __x86_64__ )
+  #define CPU_RELAX()               __builtin_ia32_pause()
+#elif defined( __aarch64__ )
+  #define CPU_RELAX()               __asm__ __volatile__( "yield" )
+#else
+  #define CPU_RELAX()               ((void)0)
+#endif
+
 #endif /* _MACHDEP_H */
