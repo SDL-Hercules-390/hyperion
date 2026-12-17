@@ -314,6 +314,7 @@ EXTRA_DIST =                    \
      GH615.tst                  \
      hetbsf-bzip2.het           \
      hetbsf.het                 \
+     halt-subchannel.tst        \
      hetbsf.tst                 \
      iedtr.txt                  \
      ifelse.tst                 \
