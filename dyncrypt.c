@@ -33,6 +33,14 @@
 #include "sshdes.h"
 #include "hcrypto.h"            // CSRNG constants and functions
 
+/* The SHA extensions are compiled for x86-64 hosts with GCC or clang, and    */
+/* only used when the host processor has them                                 */
+#if defined( __x86_64__ ) && defined( __GNUC__ )
+  #define DYNCRYPT_SHA_NI
+  #include <cpuid.h>
+  #include <immintrin.h>
+#endif
+
 DISABLE_GCC_UNUSED_SET_WARNING;
 
 #if defined( FEATURE_017_MSA_FACILITY )
@@ -328,6 +336,217 @@ static int get_msa(REGS *regs)
   if (FACILITY_ENABLED( 017_MSA,              regs ))
     return(0);
   return(-1);
+}
+
+#if defined( DYNCRYPT_SHA_NI )
+/*----------------------------------------------------------------------------*/
+/* SHA-1 block function with the SHA extensions of x86 hosts (SHA-NI)         */
+/*----------------------------------------------------------------------------*/
+static int have_sha_ni(void)
+{
+  static int have = -1;   /* (a race is harmless: the result is the same) */
+  unsigned int eax, ebx, ecx, edx;
+
+  if(unlikely(have < 0))
+    have = __get_cpuid(1, &eax, &ebx, &ecx, &edx)
+        && (ecx & bit_SSSE3) && (ecx & bit_SSE4_1)
+        && __get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx)
+        && (ebx & (1 << 29));                               /* SHA */
+  return(have);
+}
+
+__attribute__(( target( "sha,sse4.1" )))
+static void sha1_transform_ni(U32 state[5], const BYTE block[64])
+{
+  const __m128i swap = _mm_set_epi64x(0x0001020304050607LL, 0x08090A0B0C0D0E0FLL);
+  __m128i abcd, abcd_in, e, e_in, t;
+  __m128i w[4];           /* The last 16 words of the message schedule */
+  int i;
+
+  abcd = abcd_in = _mm_shuffle_epi32(_mm_loadu_si128((const __m128i*) state), 0x1B);
+  e = e_in = _mm_set_epi32((int) state[4], 0, 0, 0);
+
+  /* Four rounds at a time */
+  for(i = 0; i < 20; i++)
+  {
+    if(i < 4)
+      w[i] = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*) &block[i * 16]), swap);
+    else
+      w[i & 3] = _mm_sha1msg2_epu32(
+                   _mm_xor_si128(_mm_sha1msg1_epu32(w[i & 3], w[(i + 1) & 3]), w[(i + 2) & 3]),
+                   w[(i + 3) & 3]);
+
+    t = i ? _mm_sha1nexte_epu32(e, w[i & 3]) : _mm_add_epi32(e, w[0]);
+    e = abcd;
+    if(i < 5)
+      abcd = _mm_sha1rnds4_epu32(abcd, t, 0);
+    else if(i < 10)
+      abcd = _mm_sha1rnds4_epu32(abcd, t, 1);
+    else if(i < 15)
+      abcd = _mm_sha1rnds4_epu32(abcd, t, 2);
+    else
+      abcd = _mm_sha1rnds4_epu32(abcd, t, 3);
+  }
+
+  e = _mm_sha1nexte_epu32(e, e_in);
+  abcd = _mm_add_epi32(abcd, abcd_in);
+  _mm_storeu_si128((__m128i*) state, _mm_shuffle_epi32(abcd, 0x1B));
+  state[4] = (U32) _mm_extract_epi32(e, 3);
+}
+/*----------------------------------------------------------------------------*/
+/* SHA-256 block function with the SHA extensions of x86 hosts (SHA-NI)       */
+/*----------------------------------------------------------------------------*/
+__attribute__(( target( "sha,sse4.1" )))
+static void sha256_transform_ni(U32 state[8], const BYTE block[64])
+{
+  static const U32 k[64] =
+  {
+    0x428A2F98, 0x71374491, 0xB5C0FBCF, 0xE9B5DBA5, 0x3956C25B, 0x59F111F1, 0x923F82A4, 0xAB1C5ED5,
+    0xD807AA98, 0x12835B01, 0x243185BE, 0x550C7DC3, 0x72BE5D74, 0x80DEB1FE, 0x9BDC06A7, 0xC19BF174,
+    0xE49B69C1, 0xEFBE4786, 0x0FC19DC6, 0x240CA1CC, 0x2DE92C6F, 0x4A7484AA, 0x5CB0A9DC, 0x76F988DA,
+    0x983E5152, 0xA831C66D, 0xB00327C8, 0xBF597FC7, 0xC6E00BF3, 0xD5A79147, 0x06CA6351, 0x14292967,
+    0x27B70A85, 0x2E1B2138, 0x4D2C6DFC, 0x53380D13, 0x650A7354, 0x766A0ABB, 0x81C2C92E, 0x92722C85,
+    0xA2BFE8A1, 0xA81A664B, 0xC24B8B70, 0xC76C51A3, 0xD192E819, 0xD6990624, 0xF40E3585, 0x106AA070,
+    0x19A4C116, 0x1E376C08, 0x2748774C, 0x34B0BCB5, 0x391C0CB3, 0x4ED8AA4A, 0x5B9CCA4F, 0x682E6FF3,
+    0x748F82EE, 0x78A5636F, 0x84C87814, 0x8CC70208, 0x90BEFFFA, 0xA4506CEB, 0xBEF9A3F7, 0xC67178F2
+  };
+  const __m128i swap = _mm_set_epi64x(0x0C0D0E0F08090A0BLL, 0x0405060700010203LL);
+  __m128i abef, abef_in, cdgh, cdgh_in, t;
+  __m128i w[4];           /* The last 16 words of the message schedule */
+  int i;
+
+  /* The instructions need the state as ABEF and CDGH */
+  t = _mm_shuffle_epi32(_mm_loadu_si128((const __m128i*) &state[0]), 0xB1);
+  cdgh = _mm_shuffle_epi32(_mm_loadu_si128((const __m128i*) &state[4]), 0x1B);
+  abef = abef_in = _mm_alignr_epi8(t, cdgh, 8);
+  cdgh = cdgh_in = _mm_blend_epi16(cdgh, t, 0xF0);
+
+  /* Four rounds at a time */
+  for(i = 0; i < 16; i++)
+  {
+    if(i < 4)
+      w[i] = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*) &block[i * 16]), swap);
+    else
+      w[i & 3] = _mm_sha256msg2_epu32(
+                   _mm_add_epi32(_mm_sha256msg1_epu32(w[i & 3], w[(i + 1) & 3]),
+                                 _mm_alignr_epi8(w[(i + 3) & 3], w[(i + 2) & 3], 4)),
+                   w[(i + 3) & 3]);
+
+    t = _mm_add_epi32(w[i & 3], _mm_loadu_si128((const __m128i*) &k[i * 4]));
+    cdgh = _mm_sha256rnds2_epu32(cdgh, abef, t);
+    abef = _mm_sha256rnds2_epu32(abef, cdgh, _mm_shuffle_epi32(t, 0x0E));
+  }
+
+  abef = _mm_shuffle_epi32(_mm_add_epi32(abef, abef_in), 0x1B);
+  cdgh = _mm_shuffle_epi32(_mm_add_epi32(cdgh, cdgh_in), 0xB1);
+  _mm_storeu_si128((__m128i*) &state[0], _mm_blend_epi16(abef, cdgh, 0xF0));
+  _mm_storeu_si128((__m128i*) &state[4], _mm_alignr_epi8(cdgh, abef, 8));
+}
+#endif /* defined( DYNCRYPT_SHA_NI ) */
+
+static void sha1_transform(U32 state[5], const BYTE block[64])
+{
+#if defined( DYNCRYPT_SHA_NI )
+  if(likely(have_sha_ni()))
+  {
+    sha1_transform_ni(state, block);
+    return;
+  }
+#endif
+  SHA1Transform(state, block);
+}
+
+static void sha256_transform(U32 state[8], const BYTE block[64])
+{
+#if defined( DYNCRYPT_SHA_NI )
+  if(likely(have_sha_ni()))
+  {
+    sha256_transform_ni(state, block);
+    return;
+  }
+#endif
+  SHA256Transform(state, block);
+}
+
+/*----------------------------------------------------------------------------*/
+/* SHA-512 block function, faster than SHA512Transform                        */
+/*----------------------------------------------------------------------------*/
+#define SHA512_ROTR64(x, n)  (((x) >> (n)) | ((x) << (64 - (n))))
+
+/* One round; the caller rotates the names of the variables */
+#define SHA512_ROUND(_a, _b, _c, _d, _e, _f, _g, _h, _i)                       \
+  do                                                                           \
+  {                                                                            \
+    if(i)                                                                      \
+      w[_i] += w[(_i + 9) & 15]                                                \
+             + (SHA512_ROTR64(w[(_i + 1) & 15], 1)                             \
+              ^ SHA512_ROTR64(w[(_i + 1) & 15], 8) ^ (w[(_i + 1) & 15] >> 7))  \
+             + (SHA512_ROTR64(w[(_i + 14) & 15], 19)                           \
+              ^ SHA512_ROTR64(w[(_i + 14) & 15], 61) ^ (w[(_i + 14) & 15] >> 6)); \
+    t = _h + w[_i] + k[i + _i] + (_g ^ (_e & (_f ^ _g)))                       \
+      + (SHA512_ROTR64(_e, 14) ^ SHA512_ROTR64(_e, 18) ^ SHA512_ROTR64(_e, 41)); \
+    _d += t;                                                                   \
+    _h = t + ((_a & _b) | (_c & (_a | _b)))                                    \
+       + (SHA512_ROTR64(_a, 28) ^ SHA512_ROTR64(_a, 34) ^ SHA512_ROTR64(_a, 39)); \
+  }                                                                            \
+  while(0)
+
+static void sha512_transform(U64 state[8], const BYTE block[128])
+{
+  static const U64 k[80] =
+  {
+    0x428A2F98D728AE22ULL, 0x7137449123EF65CDULL, 0xB5C0FBCFEC4D3B2FULL, 0xE9B5DBA58189DBBCULL,
+    0x3956C25BF348B538ULL, 0x59F111F1B605D019ULL, 0x923F82A4AF194F9BULL, 0xAB1C5ED5DA6D8118ULL,
+    0xD807AA98A3030242ULL, 0x12835B0145706FBEULL, 0x243185BE4EE4B28CULL, 0x550C7DC3D5FFB4E2ULL,
+    0x72BE5D74F27B896FULL, 0x80DEB1FE3B1696B1ULL, 0x9BDC06A725C71235ULL, 0xC19BF174CF692694ULL,
+    0xE49B69C19EF14AD2ULL, 0xEFBE4786384F25E3ULL, 0x0FC19DC68B8CD5B5ULL, 0x240CA1CC77AC9C65ULL,
+    0x2DE92C6F592B0275ULL, 0x4A7484AA6EA6E483ULL, 0x5CB0A9DCBD41FBD4ULL, 0x76F988DA831153B5ULL,
+    0x983E5152EE66DFABULL, 0xA831C66D2DB43210ULL, 0xB00327C898FB213FULL, 0xBF597FC7BEEF0EE4ULL,
+    0xC6E00BF33DA88FC2ULL, 0xD5A79147930AA725ULL, 0x06CA6351E003826FULL, 0x142929670A0E6E70ULL,
+    0x27B70A8546D22FFCULL, 0x2E1B21385C26C926ULL, 0x4D2C6DFC5AC42AEDULL, 0x53380D139D95B3DFULL,
+    0x650A73548BAF63DEULL, 0x766A0ABB3C77B2A8ULL, 0x81C2C92E47EDAEE6ULL, 0x92722C851482353BULL,
+    0xA2BFE8A14CF10364ULL, 0xA81A664BBC423001ULL, 0xC24B8B70D0F89791ULL, 0xC76C51A30654BE30ULL,
+    0xD192E819D6EF5218ULL, 0xD69906245565A910ULL, 0xF40E35855771202AULL, 0x106AA07032BBD1B8ULL,
+    0x19A4C116B8D2D0C8ULL, 0x1E376C085141AB53ULL, 0x2748774CDF8EEB99ULL, 0x34B0BCB5E19B48A8ULL,
+    0x391C0CB3C5C95A63ULL, 0x4ED8AA4AE3418ACBULL, 0x5B9CCA4F7763E373ULL, 0x682E6FF3D6B2B8A3ULL,
+    0x748F82EE5DEFB2FCULL, 0x78A5636F43172F60ULL, 0x84C87814A1F0AB72ULL, 0x8CC702081A6439ECULL,
+    0x90BEFFFA23631E28ULL, 0xA4506CEBDE82BDE9ULL, 0xBEF9A3F7B2C67915ULL, 0xC67178F2E372532BULL,
+    0xCA273ECEEA26619CULL, 0xD186B8C721C0C207ULL, 0xEADA7DD6CDE0EB1EULL, 0xF57D4F7FEE6ED178ULL,
+    0x06F067AA72176FBAULL, 0x0A637DC5A2C898A6ULL, 0x113F9804BEF90DAEULL, 0x1B710B35131C471BULL,
+    0x28DB77F523047D84ULL, 0x32CAAB7B40C72493ULL, 0x3C9EBE0A15C9BEBCULL, 0x431D67C49C100D4CULL,
+    0x4CC5D4BECB3E42B6ULL, 0x597F299CFC657E2AULL, 0x5FCB6FAB3AD6FAECULL, 0x6C44198C4A475817ULL
+  };
+  U64 w[16];              /* The last 16 words of the message schedule */
+  U64 a = state[0], b = state[1], c = state[2], d = state[3];
+  U64 e = state[4], f = state[5], g = state[6], h = state[7];
+  U64 t;
+  int i;
+
+  for(i = 0; i < 16; i++)
+    FETCH_DW(w[i], &block[i * 8]);
+
+  for(i = 0; i < 80; i += 16)
+  {
+    SHA512_ROUND(a, b, c, d, e, f, g, h,  0);
+    SHA512_ROUND(h, a, b, c, d, e, f, g,  1);
+    SHA512_ROUND(g, h, a, b, c, d, e, f,  2);
+    SHA512_ROUND(f, g, h, a, b, c, d, e,  3);
+    SHA512_ROUND(e, f, g, h, a, b, c, d,  4);
+    SHA512_ROUND(d, e, f, g, h, a, b, c,  5);
+    SHA512_ROUND(c, d, e, f, g, h, a, b,  6);
+    SHA512_ROUND(b, c, d, e, f, g, h, a,  7);
+    SHA512_ROUND(a, b, c, d, e, f, g, h,  8);
+    SHA512_ROUND(h, a, b, c, d, e, f, g,  9);
+    SHA512_ROUND(g, h, a, b, c, d, e, f, 10);
+    SHA512_ROUND(f, g, h, a, b, c, d, e, 11);
+    SHA512_ROUND(e, f, g, h, a, b, c, d, 12);
+    SHA512_ROUND(d, e, f, g, h, a, b, c, 13);
+    SHA512_ROUND(c, d, e, f, g, h, a, b, 14);
+    SHA512_ROUND(b, c, d, e, f, g, h, a, 15);
+  }
+
+  state[0] += a; state[1] += b; state[2] += c; state[3] += d;
+  state[4] += e; state[5] += f; state[6] += g; state[7] += h;
 }
 
 /*----------------------------------------------------------------------------*/
@@ -925,6 +1144,68 @@ static BYTE exp_table[128][16] =
 /*----------------------------------------------------------------------------*/
 #define KECCAK_ROTL64(x, n)  (((x) << (n)) | ((x) >> (64 - (n))))
 
+/* Chi for one row of the result */
+#define KECCAK_ROW(_b, _v0, _v1, _v2, _v3, _v4)                                \
+  do                                                                           \
+  {                                                                            \
+    t0 = (_v0); t1 = (_v1); t2 = (_v2); t3 = (_v3); t4 = (_v4);                \
+    (_b)[0] = t0 ^ (~t1 & t2);                                                 \
+    (_b)[1] = t1 ^ (~t2 & t3);                                                 \
+    (_b)[2] = t2 ^ (~t3 & t4);                                                 \
+    (_b)[3] = t3 ^ (~t4 & t0);                                                 \
+    (_b)[4] = t4 ^ (~t0 & t1);                                                 \
+  }                                                                            \
+  while(0)
+
+/* One round from a[] to b[]: unrolled, this is nearly three times as fast
+   as loops with the rho and pi steps in tables */
+#define KECCAK_ROUND(_b, _a, _rc)                                              \
+  do                                                                           \
+  {                                                                            \
+    /* Theta */                                                                \
+    t0 = (_a)[0] ^ (_a)[5] ^ (_a)[10] ^ (_a)[15] ^ (_a)[20];                   \
+    t1 = (_a)[1] ^ (_a)[6] ^ (_a)[11] ^ (_a)[16] ^ (_a)[21];                   \
+    t2 = (_a)[2] ^ (_a)[7] ^ (_a)[12] ^ (_a)[17] ^ (_a)[22];                   \
+    t3 = (_a)[3] ^ (_a)[8] ^ (_a)[13] ^ (_a)[18] ^ (_a)[23];                   \
+    t4 = (_a)[4] ^ (_a)[9] ^ (_a)[14] ^ (_a)[19] ^ (_a)[24];                   \
+    d0 = t4 ^ KECCAK_ROTL64(t1, 1);                                            \
+    d1 = t0 ^ KECCAK_ROTL64(t2, 1);                                            \
+    d2 = t1 ^ KECCAK_ROTL64(t3, 1);                                            \
+    d3 = t2 ^ KECCAK_ROTL64(t4, 1);                                            \
+    d4 = t3 ^ KECCAK_ROTL64(t0, 1);                                            \
+                                                                               \
+    /* Rho, pi and chi */                                                      \
+    KECCAK_ROW(&(_b)[0],                (_a)[0]  ^ d0,                         \
+                          KECCAK_ROTL64((_a)[6]  ^ d1, 44),                    \
+                          KECCAK_ROTL64((_a)[12] ^ d2, 43),                    \
+                          KECCAK_ROTL64((_a)[18] ^ d3, 21),                    \
+                          KECCAK_ROTL64((_a)[24] ^ d4, 14));                   \
+    KECCAK_ROW(&(_b)[5],  KECCAK_ROTL64((_a)[3]  ^ d3, 28),                    \
+                          KECCAK_ROTL64((_a)[9]  ^ d4, 20),                    \
+                          KECCAK_ROTL64((_a)[10] ^ d0,  3),                    \
+                          KECCAK_ROTL64((_a)[16] ^ d1, 45),                    \
+                          KECCAK_ROTL64((_a)[22] ^ d2, 61));                   \
+    KECCAK_ROW(&(_b)[10], KECCAK_ROTL64((_a)[1]  ^ d1,  1),                    \
+                          KECCAK_ROTL64((_a)[7]  ^ d2,  6),                    \
+                          KECCAK_ROTL64((_a)[13] ^ d3, 25),                    \
+                          KECCAK_ROTL64((_a)[19] ^ d4,  8),                    \
+                          KECCAK_ROTL64((_a)[20] ^ d0, 18));                   \
+    KECCAK_ROW(&(_b)[15], KECCAK_ROTL64((_a)[4]  ^ d4, 27),                    \
+                          KECCAK_ROTL64((_a)[5]  ^ d0, 36),                    \
+                          KECCAK_ROTL64((_a)[11] ^ d1, 10),                    \
+                          KECCAK_ROTL64((_a)[17] ^ d2, 15),                    \
+                          KECCAK_ROTL64((_a)[23] ^ d3, 56));                   \
+    KECCAK_ROW(&(_b)[20], KECCAK_ROTL64((_a)[2]  ^ d2, 62),                    \
+                          KECCAK_ROTL64((_a)[8]  ^ d3, 55),                    \
+                          KECCAK_ROTL64((_a)[14] ^ d4, 39),                    \
+                          KECCAK_ROTL64((_a)[15] ^ d0, 41),                    \
+                          KECCAK_ROTL64((_a)[21] ^ d1,  2));                   \
+                                                                               \
+    /* Iota */                                                                 \
+    (_b)[0] ^= (_rc);                                                          \
+  }                                                                            \
+  while(0)
+
 static void keccak_f1600(BYTE state[200])
 {
   static const U64 round_constants[24] =
@@ -936,71 +1217,23 @@ static void keccak_f1600(BYTE state[200])
     0x8000000000008002ULL, 0x8000000000000080ULL, 0x000000000000800AULL, 0x800000008000000AULL,
     0x8000000080008081ULL, 0x8000000000008080ULL, 0x0000000080000001ULL, 0x8000000080008008ULL
   };
-  /* Rotation offsets and lane order of the combined rho and pi steps */
-  static const int rho[24] =
-  {
-     1,  3,  6, 10, 15, 21, 28, 36, 45, 55,  2, 14, 27, 41, 56,  8, 25, 43, 62, 18, 39, 61, 20, 44
-  };
-  static const int pi[24] =
-  {
-    10,  7, 11, 17, 18,  3,  5, 16,  8, 21, 24,  4, 15, 23, 19, 13, 12,  2, 20, 14, 22,  9,  6,  1
-  };
   U64 a[25];
-  U64 c[5];
-  U64 t;
-  int round;
+  U64 b[25];
+  U64 d0, d1, d2, d3, d4;
+  U64 t0, t1, t2, t3, t4;
   int i;
-  int j;
 
-  /* Load the lanes (little-endian) */
   for(i = 0; i < 25; i++)
+    FETCH_LE_DW(a[i], &state[i * 8]);
+
+  for(i = 0; i < 24; i += 2)
   {
-    a[i] = 0;
-    for(j = 7; j >= 0; j--)
-      a[i] = (a[i] << 8) | state[i * 8 + j];
+    KECCAK_ROUND(b, a, round_constants[i]);
+    KECCAK_ROUND(a, b, round_constants[i + 1]);
   }
 
-  for(round = 0; round < 24; round++)
-  {
-    /* Theta */
-    for(i = 0; i < 5; i++)
-      c[i] = a[i] ^ a[i + 5] ^ a[i + 10] ^ a[i + 15] ^ a[i + 20];
-    for(i = 0; i < 5; i++)
-    {
-      t = c[(i + 4) % 5] ^ KECCAK_ROTL64(c[(i + 1) % 5], 1);
-      for(j = 0; j < 25; j += 5)
-        a[j + i] ^= t;
-    }
-
-    /* Rho and pi */
-    t = a[1];
-    for(i = 0; i < 24; i++)
-    {
-      j = pi[i];
-      c[0] = a[j];
-      a[j] = KECCAK_ROTL64(t, rho[i]);
-      t = c[0];
-    }
-
-    /* Chi */
-    for(j = 0; j < 25; j += 5)
-    {
-      for(i = 0; i < 5; i++)
-        c[i] = a[j + i];
-      for(i = 0; i < 5; i++)
-        a[j + i] ^= (~c[(i + 1) % 5]) & c[(i + 2) % 5];
-    }
-
-    /* Iota */
-    a[0] ^= round_constants[round];
-  }
-
-  /* Store the lanes (little-endian) */
   for(i = 0; i < 25; i++)
-  {
-    for(j = 0; j < 8; j++)
-      state[i * 8 + j] = (BYTE)(a[i] >> (8 * j));
-  }
+    STORE_LE_DW(&state[i * 8], a[i]);
 }
 
 /*----------------------------------------------------------------------------*/
@@ -1144,7 +1377,7 @@ static void ARCH_DEP(kimd_sha)(int r1, int r2, REGS *regs, int klmd)
     {
       case 1: /* sha-1 */
       {
-        SHA1Transform(sha1_ctx.state, message_block);
+        sha1_transform(sha1_ctx.state, message_block);
         sha1_getcv(&sha1_ctx, parameter_block);
         break;
       }
@@ -1152,7 +1385,7 @@ static void ARCH_DEP(kimd_sha)(int r1, int r2, REGS *regs, int klmd)
 #if defined( FEATURE_MSA_EXTENSION_FACILITY_1 )
       case 2: /* sha-256 */
       {
-        SHA256Transform(sha2_ctx.state.st32, message_block);
+        sha256_transform(sha2_ctx.state.st32, message_block);
         sha256_getcv(&sha2_ctx, parameter_block);
         break;
       }
@@ -1161,7 +1394,7 @@ static void ARCH_DEP(kimd_sha)(int r1, int r2, REGS *regs, int klmd)
 #if defined( FEATURE_MSA_EXTENSION_FACILITY_2 )
       case 3: /* sha-512 */
       {
-        SHA512Transform(sha512_ctx.state.st64, message_block);
+        sha512_transform(sha512_ctx.state.st64, message_block);
         sha512_getcv(&sha512_ctx, parameter_block);
         break;
       }
@@ -1424,14 +1657,14 @@ static void ARCH_DEP(klmd_sha)(int r1, int r2, REGS *regs)
     {
       case 1: /* sha-1 */
       {
-        SHA1Transform(sha1_ctx.state, message_block);
+        sha1_transform(sha1_ctx.state, message_block);
         break;
       }
 
 #if defined( FEATURE_MSA_EXTENSION_FACILITY_1 )
       case 2: /* sha-256 */
       {
-        SHA256Transform(sha2_ctx.state.st32, message_block);
+        sha256_transform(sha2_ctx.state.st32, message_block);
         break;
       }
 #endif /* defined( FEATURE_MSA_EXTENSION_FACILITY_1 ) */
@@ -1439,7 +1672,7 @@ static void ARCH_DEP(klmd_sha)(int r1, int r2, REGS *regs)
 #if defined( FEATURE_MSA_EXTENSION_FACILITY_2 )
       case 3: /* sha-512 */
       {
-        SHA512Transform(sha512_ctx.state.st64, message_block);
+        sha512_transform(sha512_ctx.state.st64, message_block);
         break;
       }
 #endif /* defined( FEATURE_MSA_EXTENSION_FACILITY_2 ) */
@@ -1463,7 +1696,7 @@ static void ARCH_DEP(klmd_sha)(int r1, int r2, REGS *regs)
   {
     case 1: /* sha-1 */
     {
-      SHA1Transform(sha1_ctx.state, message_block);
+      sha1_transform(sha1_ctx.state, message_block);
       sha1_getcv(&sha1_ctx, parameter_block);
       break;
     }
@@ -1471,7 +1704,7 @@ static void ARCH_DEP(klmd_sha)(int r1, int r2, REGS *regs)
 #if defined( FEATURE_MSA_EXTENSION_FACILITY_1 )
     case 2: /* sha-256 */
     {
-      SHA256Transform(sha2_ctx.state.st32, message_block);
+      sha256_transform(sha2_ctx.state.st32, message_block);
       sha256_getcv(&sha2_ctx, parameter_block);
       break;
     }
@@ -1480,7 +1713,7 @@ static void ARCH_DEP(klmd_sha)(int r1, int r2, REGS *regs)
 #if defined( FEATURE_MSA_EXTENSION_FACILITY_2 )
     case 3: /* sha-512 */
     {
-      SHA512Transform(sha512_ctx.state.st64, message_block);
+      sha512_transform(sha512_ctx.state.st64, message_block);
       sha512_getcv(&sha512_ctx, parameter_block);
       break;
     }
