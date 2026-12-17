@@ -1038,6 +1038,7 @@
     <None Include="tests\dummy.subtst" />
     <None Include="tests\hetbsf-bzip2.het" />
     <None Include="tests\hetbsf.het" />
+    <None Include="tests\halt-subchannel.tst" />
     <None Include="tests\hetbsf.tst" />
     <None Include="tests\ifelse.tst" />
     <None Include="tests\ilc.assemble" />
