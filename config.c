@@ -1044,6 +1044,21 @@ DLL_EXPORT bool is_diag_instr()
 }
 
 /*-------------------------------------------------------------------*/
+/* End of a CPU's wait for another CPU to be (de)configured          */
+/*                                                                   */
+/* intwait was on while we waited, so SYNCHRONIZE_CPUS may have      */
+/* counted us as being at a sync point: let it finish first. This    */
+/* can release intlock, so it must be the last thing that is done.   */
+/*-------------------------------------------------------------------*/
+static void end_config_wait( REGS* regs )
+{
+    while (sysblk.syncing)
+        wait_condition( &sysblk.sync_done_cond, &sysblk.intlock );
+
+    regs->intwait = false;
+}
+
+/*-------------------------------------------------------------------*/
 /* Function to start a new CPU thread                                */
 /* This routine MUST be called with OBTAIN_INTLOCK already held.     */
 /*-------------------------------------------------------------------*/
@@ -1102,14 +1117,14 @@ int configure_cpu( int target_cpu )
         while (sysblk.regs[ target_cpu ]->cpustate != CPUSTATE_STOPPED)
             wait_condition( &sysblk.cpucond, &sysblk.intlock );
 
-        if (arecpu)
-            sysblk.regs[ ourcpu ]->intwait = false;
-
 #if defined( FEATURE_011_CONFIG_TOPOLOGY_FACILITY )
         /* Set topology-change-report-pending condition */
         if (FACILITY_ENABLED( 011_CONFIG_TOPOLOGY, sysblk.regs[ target_cpu ]))
             sysblk.topchnge = 1;
 #endif
+
+        if (arecpu)
+            end_config_wait( sysblk.regs[ ourcpu ]);
     }
 
     return 0;
@@ -1148,10 +1163,6 @@ int deconfigure_cpu( int target_cpu )
             /* Wait for CPU thread to terminate */
             while (IS_CPU_ONLINE( target_cpu ))
                 wait_condition( &sysblk.cpucond, &sysblk.intlock );
-
-            /* (if we're a cpu thread) */
-            if (arecpu)
-                sysblk.regs[ ourcpu ]->intwait = false;
 
             /* Wait for cpu_thread to completely exit */
             join_thread( sysblk.cputid[ target_cpu ], NULL );
@@ -1193,6 +1204,9 @@ int deconfigure_cpu( int target_cpu )
         if (FACILITY_ENABLED_DEV( 011_CONFIG_TOPOLOGY ))
             sysblk.topchnge = 1;
 #endif
+
+        if (arecpu)
+            end_config_wait( sysblk.regs[ ourcpu ]);
     }
 
     return 0;

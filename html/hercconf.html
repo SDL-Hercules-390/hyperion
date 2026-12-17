@@ -108,6 +108,7 @@ FISH TEST...
     <a href="#CONKPALV">CONKPALV</a>   (3,1,10)
     <a href="#LEGACYSENSEID">LEGACYSENSEID</a>   OFF
 
+    <a href="#SYNCSPIN">SYNCSPIN</a>   500
     <a href="#TIMERINT">TIMERINT</a>   DEFAULT
     <a href="#TODDRAG">TODDRAG</a>    1.0
     <a href="#DEVTMAX">DEVTMAX</a>    8
@@ -1746,6 +1747,18 @@ FISH TEST...
     Note that the SYSGPORT statement will be ignored and no listening port
     will be opened unless your configuration has a <a href="#device_types_table">
     SYSG device</a> defined.
+    <p>
+
+<a name="SYNCSPIN"></a>
+<dt><code>SYNCSPIN &nbsp; <em>nnnn</em></code>
+<dd><p>
+    Instructions such as IPTE, IDTE and SSKE must wait until every other CPU
+    has stopped accessing storage. <em>nnnn</em>, from 0 to 100000, specifies
+    how many times to check for that before going to sleep, which takes much
+    longer.
+    <p>
+    The default is 500. 0 means always sleep. Large values waste host
+    CPU time when there are more emulated CPUs than host CPUs.
     <p>
 
 <a name="TIMERINT"></a>

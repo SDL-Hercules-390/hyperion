@@ -402,7 +402,9 @@ struct REGS {                           /* Processor registers       */
       * used during synchronize broadcast (cpu<->cpu communication)
       */
         ALIGN_8
-        bool    intwait;                /* true = Waiting on intlock */
+        volatile bool intwait;          /* true = Waiting on intlock
+                                           (only turned off by this
+                                           CPU while holding intlock)*/
         BYTE    inst[8];                /* Fetched instruction when
                                            instruction crosses a page
                                            boundary                  */
@@ -1124,6 +1126,10 @@ atomic_update64( &sysblk.txf_stats[ contran ? 1 : 0 ].txf_ ## ctr, +1 )
         CPU_BITMAP sync_mask;           /* CPU mask for syncing CPUs */
         COND    all_synced_cond;        /* Sync in progress COND     */
         COND    sync_done_cond;         /* Synchronization done COND */
+        int     sync_spins;             /* SYNCSPIN: how long to spin
+                                           before sleeping; 0 = never*/
+        volatile bool sync_parking;     /* Hint: the CPU that wants to
+                                           sync is holding intlock   */
 
 #if defined( OPTION_SHARED_DEVICES )
         LOCK    shrdlock;               /* shrdport LOCK             */
