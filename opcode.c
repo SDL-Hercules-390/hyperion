@@ -888,6 +888,10 @@ DISABLE_GCC_UNUSED_FUNCTION_WARNING;
      UNDEF_INST(vector_store_rightmost_with_length_reg)
 #endif
 
+#if !defined(FEATURE_150_ENH_SORT_FACILITY)
+     UNDEF_INST(sort_lists)
+#endif
+
 #if !defined(FEATURE_165_NNET_ASSIST_FACILITY)
      UNDEF_INST(neural_network_processing_assist)
      UNDEF_INST(vector_fp_convert_to_nnp)
@@ -4541,7 +4545,7 @@ static INSTR_FUNC gen_opcode_b9xx[256][NUM_INSTR_TAB_PTRS] =
  /*B935*/ GENx___x___x___ ,
  /*B936*/ GENx___x___x___ ,
  /*B937*/ GENx___x___x___ ,
- /*B938*/ GENx___x___x___ ,
+ /*B938*/ GENx___x___x900 ( "SORTL"     , RRE  , ASMFMT_RRE      , sort_lists                                          ),
  /*B939*/ GENx___x___x___ ,
  /*B93A*/ GENx___x___x900 ( "KDSA"      , RRE  , ASMFMT_RRE      , compute_digital_signature_authentication            ),
  /*B93B*/ GENx___x___x900 ( "NNPA"      , RRE  , ASMFMT_RRE_NONE , neural_network_processing_assist                    ),

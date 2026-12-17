@@ -147,6 +147,7 @@ hengine_OBJ = \
     $(O)scescsi.obj  \
     $(O)sie.obj      \
     $(O)skey.obj     \
+    $(O)sortl.obj    \
     $(O)sr.obj       \
     $(O)stack.obj    \
     $(O)tcpip.obj    \
