@@ -3903,7 +3903,9 @@ FISH TEST...
                     IPv4 address the guest registers. Each further guest
                     address (another HOME address, a VIPA) gets a host route
                     into the utun of its own, removed again when the guest
-                    deletes the address.
+                    deletes the address. If the guest deletes the address at
+                    the other end of the link, another of its addresses takes
+                    its place.
 
                     <p>
 
