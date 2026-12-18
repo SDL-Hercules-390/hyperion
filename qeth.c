@@ -2007,7 +2007,12 @@ U16 offph;
 #endif
 
 #if !defined( HAVE_NET_IF_UTUN_H )
-                              rc = TUNTAP_SetDestAddr( grp->ttifname, ipaddr );                              
+                              rc = TUNTAP_SetDestAddr( grp->ttifname, ipaddr );
+#else
+                              /* register_ipv4 has configured the utun; */
+                              /* don't mistake its "already registered" */
+                              /* (rc 1) for a failure here.             */
+                              rc = 0;
 #endif // defined( HAVE_NET_IF_UTUN_H )
 
 #if defined( OPTION_W32_CTCI )
