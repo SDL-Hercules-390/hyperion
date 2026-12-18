@@ -848,19 +848,18 @@ int i;
 
 #if defined( HAVE_NET_IF_UTUN_H ) && defined( ENABLE_IPV6 )
 /*-------------------------------------------------------------------*/
-/* Point the utun's host IPv6 address at a guest IPv6 address        */
+/* Route a guest's IPv6 addresses into the utun                      */
 /*-------------------------------------------------------------------*/
-/* A utun is a point-to-point link, so the host needs the guest's    */
-/* address as the destination of its own (ipaddr6) address; that    */
-/* also gives the host its route to the guest. Only the first guest  */
-/* global unicast address is used: link-local and multicast ones     */
-/* are skipped, as they are reached over the link itself.            */
-/*                                                                   */
-/* The host also needs routes to the guest's other addresses (more   */
-/* HOME addresses, autoconfigured ones, VIPAs): if ipaddr6 has a     */
-/* prefix length below 128, the whole prefix is routed into the utun */
-/* once the peer is set, the way Linux routes it into a TUN by       */
-/* itself; any guest address outside that prefix gets a host route.  */
+/* The host's (ipaddr6) address is assigned to the utun without a    */
+/* destination: macOS won't change a utun's IPv6 destination once    */
+/* set, so a point-to-point peer couldn't follow the guest's         */
+/* addresses. Instead, if ipaddr6 has a prefix length below 128 the  */
+/* whole prefix is routed into the utun when it is created, the way  */
+/* Linux routes it into a TUN by itself, and each guest global       */
+/* unicast address outside that prefix (a VIPA, another HOME         */
+/* address) gets a host route of its own while the guest has it.    */
+/* Link-local and multicast addresses are skipped, as they are       */
+/* reached over the link itself.                                     */
 
 /* Is a guest IPv6 address one the host routes through the utun?     */
 static int utun_routable6( const BYTE* ipaddr6 )
@@ -902,55 +901,39 @@ static int utun_in_prefix6( OSA_GRP* grp, const BYTE* ipaddr6 )
     return 1;
 }
 
-/* Remove a guest address's host route, if it got one                */
-static void utun_unroute6( OSA_GRP* grp, BYTE* ipaddr6 )
+/* Does a guest IPv6 address need a host route of its own?           */
+static int utun_needs_route6( OSA_GRP* grp, const BYTE* ipaddr6 )
 {
     if (!grp->ttipaddr6 || !utun_routable6( ipaddr6 ))
-        return;
-    if (grp->utunpeer6set && memcmp( grp->utunpeer6, ipaddr6, 16 ) == 0)
-        return;                         /* (the peer has no own route) */
+        return 0;
+    if (memcmp( ipaddr6, grp->confipaddr6, 16 ) == 0)
+        return 0;                       /* (the host's own address)    */
     if (utun_in_prefix6( grp, ipaddr6 ))
-        return;                         /* (the prefix route covers it) */
-    TUNTAP_SetRoute6( grp->ttifname, ipaddr6, 128, 0 );
+        return 0;                       /* (the prefix route covers it) */
+    return 1;
 }
 
-static void utun_set_peer6( OSA_GRP* grp, BYTE* ipaddr6, char* charip6 )
+/* A guest IPv6 address was registered                               */
+static void utun_register6( OSA_GRP* grp, BYTE* ipaddr6, char* charip6 )
 {
-    if (!grp->ttipaddr6 || !utun_routable6( ipaddr6 ))
-        return;
-
-    if (grp->utunpeer6set)
-    {
-        /* Another guest address: the peer's prefix route covers it, */
-        /* or else it needs a host route of its own.                 */
-        if (memcmp( ipaddr6, grp->confipaddr6, 16 ) != 0
-            && !utun_in_prefix6( grp, ipaddr6 ))
-            TUNTAP_SetRoute6( grp->ttifname, ipaddr6, 128, 1 );
-        return;
-    }
-
     /* Both ends of the link can't have the same address: the host  */
-    /* would send packets to itself, and the guest would drop every */
+    /* would keep packets for it, and the guest would drop every    */
     /* packet from the host as having its own source address.       */
-    if (memcmp( ipaddr6, grp->confipaddr6, 16 ) == 0)
+    if (grp->ttipaddr6 && memcmp( ipaddr6, grp->confipaddr6, 16 ) == 0)
     {
         // "Point-to-Point net device %s: guest IPv6 address %s is the same as the host's; not used"
         WRMSG( HHC05112, "W", grp->ttifname, charip6 );
         return;
     }
+    if (utun_needs_route6( grp, ipaddr6 ))
+        TUNTAP_SetRoute6( grp->ttifname, ipaddr6, 128, 1 );
+}
 
-    if (TUNTAP_SetPt2PtAddr6( grp->ttifname, grp->ttipaddr6, charip6 ) == 0)
-    {
-        memcpy( grp->utunpeer6, ipaddr6, 16 );
-        grp->utunpeer6set = 1;
-
-        /* Route the whole ipaddr6 prefix into the utun. Done again  */
-        /* each time the peer is set, in case replacing the address  */
-        /* removed it; hercifc ignores a route that's already there. */
-        if (utun_pfxlen6( grp ) < 128)
-            TUNTAP_SetRoute6( grp->ttifname, grp->confipaddr6,
-                              utun_pfxlen6( grp ), 1 );
-    }
+/* A guest IPv6 address was unregistered                             */
+static void utun_unregister6( OSA_GRP* grp, BYTE* ipaddr6 )
+{
+    if (utun_needs_route6( grp, ipaddr6 ))
+        TUNTAP_SetRoute6( grp->ttifname, ipaddr6, 128, 0 );
 }
 #endif // defined( HAVE_NET_IF_UTUN_H ) && defined( ENABLE_IPV6 )
 
@@ -986,7 +969,7 @@ char charip6[48];
             WRMSG(HHC03805, "I", LCSS_DEVNUM, dev->typname, grp->ttifname,
                     charip6 );
 #if defined( HAVE_NET_IF_UTUN_H ) && defined( ENABLE_IPV6 )
-            utun_set_peer6( grp, ipaddr6, charip6 );
+            utun_register6( grp, ipaddr6, charip6 );
 #endif
             return 0;
         }
@@ -1018,11 +1001,8 @@ char charip6[48];
             grp->ipaddr6[i].type = IPV6_TYPE_NONE;
             memset(grp->ipaddr6[i].addr, 0, 16);
 #if defined( HAVE_NET_IF_UTUN_H ) && defined( ENABLE_IPV6 )
-            utun_unroute6( grp, ipaddr6 );
+            utun_unregister6( grp, ipaddr6 );
 #endif
-            /* The next guest address registered becomes the utun peer */
-            if (grp->utunpeer6set && memcmp( grp->utunpeer6, ipaddr6, 16 ) == 0)
-                grp->utunpeer6set = 0;
             hinet_ntop( AF_INET6, ipaddr6, charip6, sizeof(charip6) );
             // HHC03807 "%1d:%04X %s: %s: Unregistered guest IP address %s"
             WRMSG(HHC03807, "I", LCSS_DEVNUM, dev->typname, grp->ttifname,
@@ -1051,7 +1031,6 @@ int i;
         grp->ipaddr6[i].type = IPV6_TYPE_NONE;
         memset(grp->ipaddr6[i].addr, 0, 16);
     }
-    grp->utunpeer6set = 0;
     grp->ra_last = 0;           /* (a new guest gets an RA right away) */
     return 0;
 }
@@ -1542,10 +1521,19 @@ static int qeth_create_interface (DEVBLK *dev, OSA_GRP *grp)
                   grp->ttipaddr6)
     {
 #if defined( HAVE_NET_IF_UTUN_H )
-        /* macOS utun: the host IPv6 address is assigned as a point-to-   */
-        /* point address once the guest registers its own IPv6 address    */
-        /* (see utun_set_peer6), just as the IPv4 address is in           */
-        /* register_ipv4. Nothing to do yet.                              */
+        /* macOS utun: the host IPv6 address gets no destination, and    */
+        /* the ipaddr6 prefix is routed into the utun right away; guest  */
+        /* addresses outside it get host routes when the guest registers */
+        /* them (see utun_register6).                                    */
+        if ((rc = TUNTAP_SetUtunIPAddr6( grp->ttifname, grp->ttipaddr6,
+                                         grp->ttpfxlen6 )) != 0)
+        {
+            MSGBUF( buf, "TUNTAP_SetUtunIPAddr6(%s) failed", grp->ttipaddr6 );
+            return QERRMSG( dev, grp, errno, "E", buf );
+        }
+        if (utun_pfxlen6( grp ) < 128)
+            TUNTAP_SetRoute6( grp->ttifname, grp->confipaddr6,
+                              utun_pfxlen6( grp ), 1 );
 #else
         if((rc = TUNTAP_SetIPAddr6(grp->ttifname, grp->ttipaddr6, grp->ttpfxlen6)) != 0)
         {

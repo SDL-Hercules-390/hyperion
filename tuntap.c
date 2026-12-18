@@ -883,21 +883,22 @@ int             TUNTAP_SetRoute( char*  pszNetDevName,
 #if defined( ENABLE_IPV6 )
 
 //
-// TUNTAP_SetPt2PtAddr6
+// TUNTAP_SetUtunIPAddr6
 //
-// Assign the host side IPv6 address to the utun interface, as a
-// point-to-point link whose other end is the guest's IPv6 address.
-// Darwin requires a /128 prefix when a destination address is given.
-// Issuing this again for the same host address with another guest
-// address replaces the destination (and its host route).
+// Assign the host side IPv6 address to the utun interface, with the
+// given prefix length (NULL means 128) and without a destination
+// address: macOS won't change a utun's IPv6 destination once set, so
+// the guest's addresses are reached through routes into the utun
+// instead (see TUNTAP_SetRoute6).
 //
 
-int             TUNTAP_SetPt2PtAddr6( char*  pszNetDevName,
-                                      char*  pszIPAddr6,
-                                      char*  pszDestAddr6 )
+int             TUNTAP_SetUtunIPAddr6( char*  pszNetDevName,
+                                       char*  pszIPAddr6,
+                                       char*  pszPrefixSize6 )
 {
-    struct sockaddr_in6 addr, dstaddr, mask;
+    struct sockaddr_in6 addr, mask;
     struct hifr hifr;
+    int    pfxlen, i;
 
     if( !pszNetDevName || !*pszNetDevName )
     {
@@ -916,25 +917,23 @@ int             TUNTAP_SetPt2PtAddr6( char*  pszNetDevName,
         return -1;
     }
 
-    memset( &dstaddr, 0, sizeof( dstaddr ) );
-    dstaddr.sin6_len    = sizeof( dstaddr );
-    dstaddr.sin6_family = AF_INET6;
-    if (!pszDestAddr6 || inet_pton( AF_INET6, pszDestAddr6, &dstaddr.sin6_addr ) != 1)
-    {
-        // "Point-to-Point net device %s: Invalid guest IPv6 address %s"
-        WRMSG( HHC05111, "E", pszNetDevName, pszDestAddr6 ? pszDestAddr6 : "NULL" );
-        return -1;
-    }
+    pfxlen = pszPrefixSize6 ? atoi( pszPrefixSize6 ) : 128;
+    if (pfxlen < 1 || pfxlen > 128)
+        pfxlen = 128;
 
     memset( &mask, 0, sizeof( mask ) );
     mask.sin6_len    = sizeof( mask );
     mask.sin6_family = AF_INET6;
-    memset( &mask.sin6_addr, 0xFF, sizeof( mask.sin6_addr ) );  /* /128 */
+    for (i = 0; i < 16; i++)
+    {
+        int bits = pfxlen - i*8;
+        mask.sin6_addr.s6_addr[i] = bits >= 8 ? 0xFF :
+                                    bits <= 0 ? 0x00 : (BYTE)(0xFF << (8 - bits));
+    }
 
     memset( &hifr, 0, sizeof( hifr ) );
     STRLCPY( hifr.in6_aliasreq.ifra_name, pszNetDevName );
     hifr.in6_aliasreq.ifra_addr       = addr;
-    hifr.in6_aliasreq.ifra_dstaddr    = dstaddr;
     hifr.in6_aliasreq.ifra_prefixmask = mask;
     hifr.in6_aliasreq.ifra_lifetime.ia6t_vltime = HERC_ND6_INFINITE_LIFETIME;
     hifr.in6_aliasreq.ifra_lifetime.ia6t_pltime = HERC_ND6_INFINITE_LIFETIME;

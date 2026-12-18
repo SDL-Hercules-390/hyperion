@@ -109,9 +109,9 @@ extern int      TUNTAP_SetRoute         ( char*   pszNetDevName,
                                           int     iPfxLen,
                                           int     bAdd );
 #if defined( ENABLE_IPV6 )
-extern int      TUNTAP_SetPt2PtAddr6    ( char*   pszNetDevName,
+extern int      TUNTAP_SetUtunIPAddr6   ( char*   pszNetDevName,
                                           char*   pszIPAddr6,
-                                          char*   pszDestAddr6 );
+                                          char*   pszPrefixSize6 );
 extern int      TUNTAP_SetRoute6        ( char*   pszNetDevName,
                                           BYTE*   pAddr6,
                                           int     iPfxLen,

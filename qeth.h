@@ -216,9 +216,6 @@ typedef struct _OSA_GRP {
                                 /* contains the binary equivalent of */
                                 /* the ttipaddr6 string.             */
     BYTE  confpfxmask6[16];     /* IPv6 prefix mask (zeroes then ff) */
-    BYTE  utunpeer6[16];        /* Guest IPv6 address used as the    */
-                                /* utun point-to-point destination   */
-    BYTE  utunpeer6set;         /* 1 = utunpeer6 is set (macOS utun) */
     BYTE  utunpeer4[4];         /* Guest IPv4 address used as the    */
                                 /* utun point-to-point destination   */
     BYTE  utunpeer4set;         /* 1 = utunpeer4 is set (macOS utun) */

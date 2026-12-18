@@ -3956,13 +3956,14 @@ FISH TEST...
                         route the guest's prefix into the TUN interface.
                         Without it (i.e. <code>/128</code>) the host has no
                         route to the guest's IPv6 addresses at all.
-                    <li>On macOS (utun) the host's address is always
-                        configured as a point-to-point address whose other end
-                        is the guest's first global IPv6 address. Once that is
-                        set, Hercules also routes the whole prefix into the
-                        utun, so that all the guest's addresses in it can be
-                        reached; any guest address outside the prefix gets a
-                        host route of its own.
+                    <li>On macOS (utun) Hercules assigns the address to the
+                        utun with this prefix size, and routes the whole
+                        prefix into the utun, so that all the guest's
+                        addresses in it can be reached. Each guest address
+                        outside the prefix (e.g. a VIPA) gets a host route of
+                        its own, removed again when the guest deletes the
+                        address. Without a prefix size every guest address
+                        gets a host route.
                     </ul>
                     <p>
                     In Layer&nbsp;3 mode (and not with <code>tap</code>, nor on

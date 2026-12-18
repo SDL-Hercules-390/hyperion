@@ -528,7 +528,10 @@ address <code>2001:db8:0:1::24</code> on the LAN):
 <ul>
 <li>Specify the <code>/64</code> on <code>ipaddr6</code>: on Linux it makes
     the kernel route the guest's prefix into the TUN interface, and on
-    macOS it makes Hercules add that route to the utun interface.
+    macOS it makes Hercules add that route to the utun interface.  Guest
+    addresses outside the prefix (e.g. a VIPA) get a host route into the
+    utun from Hercules on macOS while the guest has them; on Linux, add
+    such routes yourself.
 <li>IP forwarding must be enabled on the host, for IPv4 and IPv6 (see
     <a href="#forwarding">Enabling IP forwarding</a>).
 <li>The other systems on the LAN need a route for the guest's prefix via the
@@ -568,13 +571,13 @@ START DEV@0E20
     the <code>/64</code> as a direct route.
 </ul>
 <p>
-Once the guest's IPv6 is up, the host shows its end of the link and the
-route to the guest's prefix:
+Once the device is up, the host shows its end of the link and the route
+to the guest's prefix:
 <pre>
 $ ifconfig utun7                                    (macOS)
-        inet6 2001:db8:0:6::24 --&gt; 2001:db8:0:6::173 prefixlen 128
+        inet6 2001:db8:0:6::24 prefixlen 64
 $ netstat -rn -f inet6 | grep 2001:db8:0:6
-2001:db8:0:6::/64          utun7     ...
+2001:db8:0:6::/64          link#26   ...   utun7
 
 $ ip -6 route | grep 2001:db8:0:6                   (Linux)
 2001:db8:0:6::/64 dev tun2 proto kernel metric 256 pref medium
