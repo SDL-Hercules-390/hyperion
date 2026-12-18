@@ -845,6 +845,41 @@ int             TUNTAP_SetPt2PtAddr( char*  pszNetDevName,
     return TUNTAP_IOCtl( 0, SIOCAIFADDR, (char*)&hifr );
 }
 
+//
+// TUNTAP_SetRoute
+//
+// Add (bAdd = 1) or delete (bAdd = 0) an IPv4 route through the utun
+// itself, for the network pAddr4/iPfxLen or, with a /32, for the host
+// pAddr4 (network byte order), as 'route -n add -net pAddr4/iPfxLen
+// -interface utunX' would. hercifc ignores adding a route that's
+// already there, and deleting one that's already gone.
+//
+
+int             TUNTAP_SetRoute( char*  pszNetDevName,
+                                 BYTE*  pAddr4,
+                                 int    iPfxLen,
+                                 int    bAdd )
+{
+    struct hifr hifr;
+
+    if( !pszNetDevName || !*pszNetDevName )
+    {
+        // "Invalid net device name %s"
+        WRMSG( HHC00140, "E", pszNetDevName ? pszNetDevName : "NULL" );
+        return -1;
+    }
+    if (!pAddr4 || iPfxLen < 1 || iPfxLen > 32)
+        return -1;
+
+    memset( &hifr, 0, sizeof( hifr ) );
+    STRLCPY( hifr.rt4req.ifname, pszNetDevName );
+    memcpy( &hifr.rt4req.dst, pAddr4, sizeof( hifr.rt4req.dst ) );
+    hifr.rt4req.pfxlen = iPfxLen;
+    hifr.hifr_afamily  = HIFR_AF_INET4_ROUTE_DARWIN;
+
+    return TUNTAP_IOCtl( 0, bAdd ? HERC_RTADD4 : HERC_RTDEL4, (char*)&hifr );
+}
+
 #if defined( ENABLE_IPV6 )
 
 //
@@ -1631,6 +1666,10 @@ static int      IFC_IOCtl( int fd, unsigned long int iRequest, char* argp )
 #if defined( HAVE_NET_IF_UTUN_H )
     case              SIOCAIFADDR:
         request_name="SIOCAIFADDR"; break;
+    case              HERC_RTADD4:
+        request_name="RTM_ADD inet"; break;
+    case              HERC_RTDEL4:
+        request_name="RTM_DELETE inet"; break;
 #if defined( ENABLE_IPV6 )
     case              HERC_SIOCAIFADDR_IN6:
         request_name="SIOCAIFADDR_IN6"; break;

@@ -219,6 +219,9 @@ typedef struct _OSA_GRP {
     BYTE  utunpeer6[16];        /* Guest IPv6 address used as the    */
                                 /* utun point-to-point destination   */
     BYTE  utunpeer6set;         /* 1 = utunpeer6 is set (macOS utun) */
+    BYTE  utunpeer4[4];         /* Guest IPv4 address used as the    */
+                                /* utun point-to-point destination   */
+    BYTE  utunpeer4set;         /* 1 = utunpeer4 is set (macOS utun) */
     time_t ra_last;             /* Last unsolicited IPv6 Router      */
                                 /* Advertisement (0 = none yet)      */
 

@@ -3897,6 +3897,13 @@ FISH TEST...
                     For example, a value of 24 produces a subnet mask of 255.255.255.0.
                     Otherwise the subnet mask must be specify via the
                     <code>netmask</code> parameter.
+                    <p>
+                    On macOS (utun) this address is configured as the host's
+                    end of a point-to-point link whose other end is the first
+                    IPv4 address the guest registers. Each further guest
+                    address (another HOME address, a VIPA) gets a host route
+                    into the utun of its own, removed again when the guest
+                    deletes the address.
 
                     <p>
 
