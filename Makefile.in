@@ -308,7 +308,7 @@ am_libherc_la_OBJECTS = _archdep_templ.lo archlvl.lo assist.lo \
 	bldcfg.lo cgibin.lo channel.lo chsc.lo clock.lo cmdtab.lo \
 	cmpsc_2012.lo cmpscdbg.lo cmpscdct.lo cmpscget.lo cmpscmem.lo \
 	cmpscput.lo config.lo control.lo cpu.lo crypto.lo dat.lo \
-	decimal.lo dfp.lo diagmssf.lo diagnose.lo dyn76.lo ecpsvm.lo \
+	decimal.lo dfltcc.lo dfp.lo diagmssf.lo diagnose.lo dyn76.lo ecpsvm.lo \
 	esame.lo external.lo facility.lo fillfnam.lo float.lo \
 	general1.lo general2.lo general3.lo hao.lo hbyteswp.lo \
 	hconsole.lo hdiagf18.lo history.lo hmcwdt.lo hRexx.lo hRexx_o.lo \
@@ -658,7 +658,7 @@ am__depfiles_remade = ./$(DEPDIR)/_archdep_templ.Plo \
 	./$(DEPDIR)/dasdser.Po ./$(DEPDIR)/dasdtab.Plo \
 	./$(DEPDIR)/dasdutil.Plo ./$(DEPDIR)/dasdutil64.Plo \
 	./$(DEPDIR)/dat.Plo ./$(DEPDIR)/decimal.Plo \
-	./$(DEPDIR)/dfp.Plo ./$(DEPDIR)/diagmssf.Plo \
+	./$(DEPDIR)/dfltcc.Plo ./$(DEPDIR)/dfp.Plo ./$(DEPDIR)/diagmssf.Plo \
 	./$(DEPDIR)/diagnose.Plo ./$(DEPDIR)/dmap2hrc.Po \
 	./$(DEPDIR)/dummydev.Plo ./$(DEPDIR)/dyn76.Plo \
 	./$(DEPDIR)/dyncrypt.Plo ./$(DEPDIR)/dyngui.Plo \
@@ -1404,6 +1404,7 @@ libherc_la_SOURCES = \
   crypto.c           \
   dat.c              \
   decimal.c          \
+  dfltcc.c           \
   dfp.c              \
   diagmssf.c         \
   diagnose.c         \
@@ -1939,6 +1940,7 @@ noinst_HEADERS = \
   dat.h                   \
   dbgtrace.h              \
   devtype.h               \
+  dfltcc_codec.h          \
   dyncrypt_ecc.h          \
   ecpsvm.h                \
   esa390.h                \
@@ -2541,6 +2543,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/dasdutil64.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/dat.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/decimal.Plo@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/dfltcc.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/dfp.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/diagmssf.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/diagnose.Plo@am__quote@ # am--include-marker
@@ -3150,6 +3153,7 @@ distclean: distclean-recursive
 	-rm -f ./$(DEPDIR)/dasdutil64.Plo
 	-rm -f ./$(DEPDIR)/dat.Plo
 	-rm -f ./$(DEPDIR)/decimal.Plo
+	-rm -f ./$(DEPDIR)/dfltcc.Plo
 	-rm -f ./$(DEPDIR)/dfp.Plo
 	-rm -f ./$(DEPDIR)/diagmssf.Plo
 	-rm -f ./$(DEPDIR)/diagnose.Plo
@@ -3393,6 +3397,7 @@ maintainer-clean: maintainer-clean-recursive
 	-rm -f ./$(DEPDIR)/dasdutil64.Plo
 	-rm -f ./$(DEPDIR)/dat.Plo
 	-rm -f ./$(DEPDIR)/decimal.Plo
+	-rm -f ./$(DEPDIR)/dfltcc.Plo
 	-rm -f ./$(DEPDIR)/dfp.Plo
 	-rm -f ./$(DEPDIR)/diagmssf.Plo
 	-rm -f ./$(DEPDIR)/diagnose.Plo
