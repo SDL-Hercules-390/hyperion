@@ -2348,6 +2348,9 @@
     <None Include="tests\digest.tst">
       <Filter>Other Files\tests\scripts\tst</Filter>
     </None>
+    <None Include="tests\halt-subchannel.tst">
+      <Filter>Other Files\tests\scripts\tst</Filter>
+    </None>
     <None Include="tests\hetbsf.tst">
       <Filter>Other Files\tests\scripts\tst</Filter>
     </None>
