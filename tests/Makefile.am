@@ -485,6 +485,7 @@ EXTRA_DIST =                    \
      pfpo.core                  \
      pfpo.list                  \
      PFPO.pdf                   \
+     pfpo-conv.tst              \
      pfpo.tst                   \
      plo-01-extension.asm       \
      plo-01-extension.core      \
