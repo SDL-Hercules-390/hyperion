@@ -3898,12 +3898,12 @@ FISH TEST...
                     Otherwise the subnet mask must be specify via the
                     <code>netmask</code> parameter.
                     <p>
-                    On macOS (utun) this address is configured as the host's
-                    end of a point-to-point link whose other end is the first
-                    IPv4 address the guest registers. Each further guest
-                    address (another HOME address, a VIPA) gets a host route
-                    into the utun of its own, removed again when the guest
-                    deletes the address. If the guest deletes the address at
+                    In Layer&nbsp;3 mode on Linux (TUN) and macOS (utun) this
+                    address is the host's end of a point-to-point link whose
+                    other end is the first IPv4 address the guest registers.
+                    Each further guest address (another HOME address, a VIPA)
+                    gets a host route into the TUN of its own, removed again
+                    when the guest deletes the address. If the guest deletes the address at
                     the other end of the link, another of its addresses takes
                     its place.
 

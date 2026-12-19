@@ -671,19 +671,27 @@ static bool tt32_multiple_ip_support()
 #endif
 
 
-#if defined( HAVE_NET_IF_UTUN_H )
+/* The TUN (Linux) or utun (macOS) is a point-to-point link, whose    */
+/* IPv4 destination is one of the guest's addresses (see below).      */
+#if defined( HAVE_NET_IF_UTUN_H ) || \
+    (!defined( OPTION_W32_CTCI ) && defined( OPTION_TUNTAP_DELADD_ROUTES ))
+  #define QETH_TUN_PEER4
+#endif
+
+#if defined( QETH_TUN_PEER4 )
 /*-------------------------------------------------------------------*/
-/* Point the utun's host IPv4 address at a guest IPv4 address        */
+/* Point the TUN's host IPv4 address at a guest IPv4 address         */
 /*-------------------------------------------------------------------*/
-/* One guest address is the utun's point-to-point destination (the   */
+/* One guest address is the TUN's point-to-point destination (the    */
 /* peer): the first one registered. Setting the destination again    */
 /* would replace it, leaving the earlier address unreachable from the */
 /* host, so each further guest address (a VIPA, another HOME address) */
-/* gets a host route of its own into the utun instead. When the guest */
+/* gets a host route of its own into the TUN instead. When the guest  */
 /* deletes the peer, another of its addresses takes its place.        */
+/* Layer 3 TUN/utun only: not with tap.                               */
 
-/* Is a guest IPv4 address one the host routes through the utun?     */
-static int utun_routable4( const BYTE* ipaddr4 )
+/* Is a guest IPv4 address one the host routes through the TUN?      */
+static int tun_routable4( const BYTE* ipaddr4 )
 {
     if (ipaddr4[0] == 0)                        /* 0.0.0.0/8          */
         return 0;
@@ -693,11 +701,11 @@ static int utun_routable4( const BYTE* ipaddr4 )
 }
 
 /* Does a guest IPv4 address need a host route of its own?           */
-static int utun_needs_route4( OSA_GRP* grp, const BYTE* ipaddr4 )
+static int tun_needs_route4( OSA_GRP* grp, const BYTE* ipaddr4 )
 {
-    if (!utun_routable4( ipaddr4 ))
+    if (!tun_routable4( ipaddr4 ))
         return 0;
-    if (grp->utunpeer4set && memcmp( grp->utunpeer4, ipaddr4, 4 ) == 0)
+    if (grp->tunpeer4set && memcmp( grp->tunpeer4, ipaddr4, 4 ) == 0)
         return 0;                       /* (the peer)                  */
     if (memcmp( ipaddr4, grp->confipaddr4, 4 ) == 0)
         return 0;                       /* (the host's own address)    */
@@ -705,7 +713,7 @@ static int utun_needs_route4( OSA_GRP* grp, const BYTE* ipaddr4 )
 }
 
 /* Is a guest IPv4 address (still) in the table?                     */
-static int utun_registered4( OSA_GRP* grp, const BYTE* ipaddr4 )
+static int tun_registered4( OSA_GRP* grp, const BYTE* ipaddr4 )
 {
     int i;
     for (i = 0; i < OSA_MAXIPV4; i++)
@@ -715,70 +723,109 @@ static int utun_registered4( OSA_GRP* grp, const BYTE* ipaddr4 )
     return 0;
 }
 
-/* Make a guest IPv4 address the utun's peer                          */
-static void utun_make_peer4( OSA_GRP* grp, BYTE* ipaddr4 )
+/* Add or delete a host route for a guest IPv4 address               */
+static void tun_route4( OSA_GRP* grp, BYTE* ipaddr4, int add )
+{
+#if defined( HAVE_NET_IF_UTUN_H )
+    TUNTAP_SetRoute( grp->ttifname, ipaddr4, 32, add );
+#else
+    char charip4[48];
+    hinet_ntop( AF_INET, ipaddr4, charip4, sizeof(charip4) );
+    if (add)
+        TUNTAP_AddRoute( grp->ttifname, charip4, "255.255.255.255",
+                         NULL, RTF_UP | RTF_HOST );
+    else
+        TUNTAP_DelRoute( grp->ttifname, charip4, "255.255.255.255",
+                         NULL, RTF_HOST );
+#endif
+}
+
+/* Make a guest IPv4 address the TUN's peer                          */
+static void tun_make_peer4( OSA_GRP* grp, BYTE* ipaddr4 )
 {
     BYTE oldpeer[4];
-    int  hadpeer = grp->utunpeer4set;
+    int  hadpeer = grp->tunpeer4set;
     char charip4[48];
 
-    memcpy( oldpeer, grp->utunpeer4, 4 );
+    memcpy( oldpeer, grp->tunpeer4, 4 );
 
     hinet_ntop( AF_INET, ipaddr4, charip4, sizeof(charip4) );
+#if defined( HAVE_NET_IF_UTUN_H )
     if (TUNTAP_SetPt2PtAddr( grp->ttifname, grp->ttipaddr, charip4 ) != 0)
         return;
-    memcpy( grp->utunpeer4, ipaddr4, 4 );
-    grp->utunpeer4set = 1;
+#else
+    if (TUNTAP_SetDestAddr( grp->ttifname, charip4 ) != 0)
+        return;
+#endif
+    memcpy( grp->tunpeer4, ipaddr4, 4 );
+    grp->tunpeer4set = 1;
 
     /* The former peer, if the guest still has it, needs a host route */
-    if (hadpeer && utun_registered4( grp, oldpeer )
-        && utun_needs_route4( grp, oldpeer ))
-        TUNTAP_SetRoute( grp->ttifname, oldpeer, 32, 1 );
+    if (hadpeer && tun_registered4( grp, oldpeer )
+        && tun_needs_route4( grp, oldpeer ))
+        tun_route4( grp, oldpeer, 1 );
 }
 
 /* A guest IPv4 address was registered                               */
-static void utun_register4( OSA_GRP* grp, BYTE* ipaddr4 )
+static void tun_register4( OSA_GRP* grp, BYTE* ipaddr4 )
 {
-    if (!grp->ttipaddr || !utun_routable4( ipaddr4 ))
+    if (grp->l2tap || !grp->ttipaddr || !tun_routable4( ipaddr4 )
+        || memcmp( ipaddr4, grp->confipaddr4, 4 ) == 0)
         return;
-    if (!grp->utunpeer4set)
-        utun_make_peer4( grp, ipaddr4 );
-    else if (utun_needs_route4( grp, ipaddr4 ))
-        TUNTAP_SetRoute( grp->ttifname, ipaddr4, 32, 1 );
+    if (!grp->tunpeer4set)
+        tun_make_peer4( grp, ipaddr4 );
+    else if (tun_needs_route4( grp, ipaddr4 ))
+        tun_route4( grp, ipaddr4, 1 );
 }
 
 /* A guest IPv4 address was unregistered (and is no longer in the    */
 /* table): remove its host route, or if it was the peer, let another */
 /* of the guest's addresses take its place.                          */
-static void utun_unregister4( OSA_GRP* grp, BYTE* ipaddr4 )
+static void tun_unregister4( OSA_GRP* grp, BYTE* ipaddr4 )
 {
     int i;
 
-    if (!grp->ttipaddr || !utun_routable4( ipaddr4 ))
+    if (grp->l2tap || !grp->ttipaddr || !tun_routable4( ipaddr4 ))
         return;
-    if (!grp->utunpeer4set || memcmp( grp->utunpeer4, ipaddr4, 4 ) != 0)
+    if (!grp->tunpeer4set || memcmp( grp->tunpeer4, ipaddr4, 4 ) != 0)
     {
-        if (utun_needs_route4( grp, ipaddr4 ))
-            TUNTAP_SetRoute( grp->ttifname, ipaddr4, 32, 0 );
+        if (tun_needs_route4( grp, ipaddr4 ))
+            tun_route4( grp, ipaddr4, 0 );
         return;
     }
-    grp->utunpeer4set = 0;
+    grp->tunpeer4set = 0;
     for (i = 0; i < OSA_MAXIPV4; i++)
     {
         if (grp->ipaddr4[i].type == IPV4_TYPE_INUSE
-            && utun_needs_route4( grp, grp->ipaddr4[i].addr ))
+            && tun_needs_route4( grp, grp->ipaddr4[i].addr ))
         {
             /* There's one route per destination: its own host route */
             /* has to go before it can become the peer.              */
-            TUNTAP_SetRoute( grp->ttifname, grp->ipaddr4[i].addr, 32, 0 );
-            utun_make_peer4( grp, grp->ipaddr4[i].addr );
+            tun_route4( grp, grp->ipaddr4[i].addr, 0 );
+            tun_make_peer4( grp, grp->ipaddr4[i].addr );
             return;
         }
     }
-    /* No other address: the utun keeps the old destination, which   */
+    /* No other address: the TUN keeps the old destination, which    */
     /* does no harm, as packets for it are no longer passed on.       */
 }
-#endif // defined( HAVE_NET_IF_UTUN_H )
+
+/* All guest IPv4 addresses are about to be unregistered: remove     */
+/* their host routes, so that they don't linger (or clash) when the   */
+/* guest comes back while the TUN is still there.                     */
+static void tun_unregister_all4( OSA_GRP* grp )
+{
+    int i;
+
+    if (grp->l2tap || !grp->ttipaddr)
+        return;
+    for (i = 0; i < OSA_MAXIPV4; i++)
+        if (grp->ipaddr4[i].type == IPV4_TYPE_INUSE
+            && tun_needs_route4( grp, grp->ipaddr4[i].addr ))
+            tun_route4( grp, grp->ipaddr4[i].addr, 0 );
+    grp->tunpeer4set = 0;
+}
+#endif // defined( QETH_TUN_PEER4 )
 
 /*-------------------------------------------------------------------*/
 /* Register local IPv4 address                                       */
@@ -819,12 +866,12 @@ char charip4[48];
             WRMSG(HHC03805, "I", LCSS_DEVNUM, dev->typname, grp->ttifname,
                     charip4 );
 
-#if defined( HAVE_NET_IF_UTUN_H )
-            /* The address is registered even if the utun can't be      */
+#if defined( QETH_TUN_PEER4 )
+            /* The address is registered even if the TUN can't be       */
             /* configured (the reason has already been reported), so    */
             /* don't let that look like a full table to the caller.     */
-            utun_register4( grp, ipaddr4 );
-#endif // defined( HAVE_NET_IF_UTUN_H )
+            tun_register4( grp, ipaddr4 );
+#endif
 
             return 0;
         }
@@ -862,8 +909,8 @@ char charip4[48];
 #endif
             grp->ipaddr4[i].type = IPV4_TYPE_NONE;
             memset(grp->ipaddr4[i].addr, 0, 4);
-#if defined( HAVE_NET_IF_UTUN_H )
-            utun_unregister4( grp, ipaddr4 );
+#if defined( QETH_TUN_PEER4 )
+            tun_unregister4( grp, ipaddr4 );
 #endif
             hinet_ntop( AF_INET, ipaddr4, charip4, sizeof(charip4) );
             // HHC03807 "%1d:%04X %s: s: Unregister guest IP address %s"
@@ -888,12 +935,14 @@ char charip4[48];
 static int unregister_all_ipv4(OSA_GRP* grp)
 {
 int i;
+#if defined( QETH_TUN_PEER4 )
+    tun_unregister_all4( grp );
+#endif
     for (i = 0; i < OSA_MAXIPV4; i++)
     {
         grp->ipaddr4[i].type = IPV4_TYPE_NONE;
         memset(grp->ipaddr4[i].addr, 0, 4);
     }
-    grp->utunpeer4set = 0;
     return 0;
 }
 
@@ -2107,14 +2156,15 @@ U16 offph;
                                   VERIFY( qeth_disable_interface( dev, grp ) == 0);
 #endif
 
-#if !defined( HAVE_NET_IF_UTUN_H )
-                              rc = TUNTAP_SetDestAddr( grp->ttifname, ipaddr );
+#if defined( QETH_TUN_PEER4 )
+                              /* register_ipv4 has configured the TUN   */
+                              /* (see tun_register4); don't mistake its */
+                              /* "already registered" (rc 1) for a      */
+                              /* failure here.                          */
+                              rc = grp->l2tap ? TUNTAP_SetDestAddr( grp->ttifname, ipaddr ) : 0;
 #else
-                              /* register_ipv4 has configured the utun; */
-                              /* don't mistake its "already registered" */
-                              /* (rc 1) for a failure here.             */
-                              rc = 0;
-#endif // defined( HAVE_NET_IF_UTUN_H )
+                              rc = TUNTAP_SetDestAddr( grp->ttifname, ipaddr );
+#endif // defined( QETH_TUN_PEER4 )
 
 #if defined( OPTION_W32_CTCI )
                               if (was_enabled)
