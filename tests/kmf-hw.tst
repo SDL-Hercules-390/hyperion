@@ -625,3 +625,22 @@ r 800.8
 *Want  00010203 04050607
 * Expected results
 *Done
+
+
+*Testcase KMF fc18 with LCFB 0
+* A length of cipher feedback of zero is a specification exception.
+sysclear
+archmode z
+r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
+r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
+r 200=41000012     # LA R0,X'12'       R0->function code 18 encrypt, LCFB 0
+r 204=41100500     # LA R1,PB          R1->parameter block address
+r 208=41200600     # LA R2,FO          R2->first operand
+r 20C=41400700     # LA R4,SO          R4->second operand
+r 210=41500010     # LA R5,SOL         R5->second operand length
+r 214=B92A0024     # KMF R2,R4         Cipher message with cipher feedback
+r 218=B2B20300     # LPSWE WAITPSW     Load enabled wait PSW
+r 300=00020001800000000000000000000000 #  WAITPSW Enabled wait state PSW
+*Program 6
+runtest .1
+*Done

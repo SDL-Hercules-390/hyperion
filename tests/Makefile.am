@@ -6,6 +6,7 @@ EXTRA_DIST =                    \
      3211.pdf                   \
      3211.rexx                  \
      3211.tst                   \
+     aeslong.tst                \
      agf.assemble               \
      agf.listing                \
      agf.tst                    \
