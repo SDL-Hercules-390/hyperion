@@ -182,6 +182,16 @@ int  i;
     if(!(duct11 & DUCT11_TE))
         ARCH_DEP(program_interrupt) (regs, PGM_SPECIAL_OPERATION_EXCEPTION);
 
+    /* All control instructions are restricted in transaction mode;
+       this has priority 7.D, after the exceptions above */
+    TXF_INSTR_CHECK( regs );
+
+  #ifdef FEATURE_TRACING
+    /* Trace exceptions come before access exceptions for the TCB */
+    if (regs->CR(12) & CR12_BRTRACE)
+        ARCH_DEP(trace_br_check) (regs);
+  #endif /*FEATURE_TRACING*/
+
     /* Isolate the Trap Control Block Address */
     tcba = duct11 & DUCT11_TCBA;
 

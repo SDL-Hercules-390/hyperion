@@ -185,3 +185,90 @@ r 7214.4
 r 7218.8
 *Want "PSW bytes 24-31" 00000000 00000000
 *Done
+
+*Testcase trap-01-basic, constrained transaction in the real mode
+*
+* The special-operation exception (7.B) comes before the restricted-
+* instruction abort (7.D).
+*
+sysclear
+archmode z
+r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
+r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
+r 200=EB000330002F   #          LCTLG C0,C0,CR0        transactions allowed
+r 206=E5610000FF00   #          TBEGINC 0,X'FF00'
+r 20C=01FF           #          TRAP2
+r 20E=B2F80000       #          TEND
+r 212=B2B20310       #          LPSWE WAIT
+r 310=00020001800000000000000000000000 # WAIT
+r 330=0080000000000000 # CR0: transactional-execution control
+*Program 13
+runtest 1
+*Compare
+r 8C.4
+*Want "Interruption code" 00020213
+*Done
+
+*Testcase trap-01-basic, trace exception before the trap control block
+*
+* The branch trace entry at 6FFC would take the next entry address into
+* another 4K block; the trap control block is outside main storage. The
+* trace-table exception (8.A) comes before the access exception (8.B.1).
+*
+sysclear
+archmode z
+r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
+r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
+r 200=EB110320002F   #          LCTLG C1,C1,ASCE
+r 206=EBDD0320002F   #          LCTLG C13,C13,ASCE
+r 20C=EB220328002F   #          LCTLG C2,C2,DUCTO
+r 212=EBCC0338002F   #          LCTLG C12,C12,CR12     branch trace at 6FFC
+r 218=B2B20300       #          LPSWE DAT64
+r 228=01FF           # NEXT     TRAP2
+r 22A=B2B20310       #          LPSWE WAIT
+r 300=04000001800000000000000000000228 # DAT64
+r 310=00020001800000000000000000000000 # WAIT
+r 320=0000000000000020 # ASCE: real space
+r 328=0000000000007000 # DUCT origin
+r 338=8000000000006FFC # CR12: branch trace, entry address 6FFC
+r 702C=7FFFFF01 # DUCT word 11: TCB outside main storage, TRAP enabled
+ostailor null
+*Program 16
+runtest 1
+*Compare
+r 8C.4
+*Want "Interruption code" 00020016
+*Done
+ostailor default
+
+*Testcase trap-01-basic, branch trace entry
+*
+sysclear
+archmode z
+r 1A0=00000001800000000000000000000200 # z/Arch restart PSW
+r 1D0=0002000180000000000000000000DEAD # z/Arch pgm new PSW
+r 200=EB110320002F   #          LCTLG C1,C1,ASCE
+r 206=EBDD0320002F   #          LCTLG C13,C13,ASCE
+r 20C=EB220328002F   #          LCTLG C2,C2,DUCTO
+r 212=EBCC0338002F   #          LCTLG C12,C12,CR12     branch trace at 6000
+r 218=B2B20300       #          LPSWE DAT64
+r 228=01FF           # NEXT     TRAP2
+r 22A=B2B20310       #          LPSWE WAIT
+r 400=EBCC05000025   # TRAPPGM  STCTG C12,C12,X'500'
+r 406=B2B20310       #          LPSWE WAIT
+r 300=04000001800000000000000000000228 # DAT64
+r 310=00020001800000000000000000000000 # WAIT
+r 320=0000000000000020
+r 328=0000000000007000
+r 338=8000000000006000 # CR12: branch trace, entry address 6000
+r 702C=00007101
+r 7100=00040000
+r 710C=00007200
+r 7114=00000400
+runtest 1
+*Compare
+r 6000.4
+*Want "Trace entry" 80000400
+r 500.8
+*Want "Control register 12" 80000000 00006004
+*Done
