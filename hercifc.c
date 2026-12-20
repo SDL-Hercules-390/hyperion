@@ -250,6 +250,45 @@ static int utun_route( int add, char* ifname, int af, const void* addr, int pfxl
 
 #endif // defined( HAVE_NET_IF_UTUN_H )
 
+#if defined( HERC_TUN_ROUTE6 ) && !defined( HAVE_NET_IF_UTUN_H )
+
+// --------------------------------------------------------------------
+// tun_route6: add or delete an IPv6 route through a Linux TUN
+// --------------------------------------------------------------------
+// As 'ip -6 route add <addr>/<pfxlen> dev <ifname>' (or 'del') would:
+// SIOCADDRT/SIOCDELRT with a struct in6_rtmsg on an AF_INET6 socket.
+// The kernel gives the route the 'ip' default metric (1024) for a
+// metric of 0, both when adding and when deleting it.
+
+static int tun_route6( int fd, int add, const char* ifname,
+                       const struct in6_addr* addr, int pfxlen )
+{
+    struct in6_rtmsg rt;
+    unsigned int     ifindex;
+    int              i;
+
+    if (pfxlen < 1 || pfxlen > 128 || !(ifindex = if_nametoindex( ifname )))
+    {
+        errno = EINVAL;
+        return -1;
+    }
+
+    memset( &rt, 0, sizeof( rt ));
+    for (i = 0; i < 16; i++)
+    {
+        int  bits = pfxlen - i*8;
+        BYTE m    = bits >= 8 ? 0xFF : bits <= 0 ? 0x00 : (BYTE)(0xFF << (8 - bits));
+        rt.rtmsg_dst.s6_addr[i] = addr->s6_addr[i] & m;
+    }
+    rt.rtmsg_dst_len = (unsigned short) pfxlen;
+    rt.rtmsg_flags   = RTF_UP | (pfxlen == 128 ? RTF_HOST : 0);
+    rt.rtmsg_ifindex = (int) ifindex;
+
+    return ioctl( fd, add ? SIOCADDRT : SIOCDELRT, &rt );
+} // tun_route6()
+
+#endif // defined( HERC_TUN_ROUTE6 ) && !defined( HAVE_NET_IF_UTUN_H )
+
 // --------------------------------------------------------------------
 // HERCIFC program entry point
 // --------------------------------------------------------------------
@@ -463,6 +502,34 @@ int main( int argc, char **argv )
             answer = 1;
             break;
 #endif
+
+#if defined( HERC_TUN_ROUTE6 )
+        case HERC_RTADD6:
+        case HERC_RTDEL6:
+        {
+            /* An IPv6 route through the TUN (no answer) */
+            int add = (ctlreq.iCtlOp == HERC_RTADD6);
+
+            pOp = add ? "SIOCADDRT inet6" : "SIOCDELRT inet6";
+            pIF = ctlreq.iru.hifr.rt6req.ifname;
+            ctlreq.iru.hifr.rt6req.ifname[ IFNAMSIZ-1 ] = 0;
+
+            if (MLVL( DEBUG ))
+            {
+                // "%s: Doing %s on %s ..."
+                FWRMSG( stderr, HHC00167, "D", pszProgName, pOp, pIF );
+            }
+            if (tun_route6( fd_inet6, add, pIF, &ctlreq.iru.hifr.rt6req.dst,
+                            ctlreq.iru.hifr.rt6req.pfxlen ) < 0
+                && !( add && errno == EEXIST)   /* (already there) */
+                && !(!add && errno == ESRCH))   /* (already gone)  */
+            {
+                // "%s: ioctl error doing %s on %s: %d %s; ... ignoring and continuing"
+                FWRMSG( stderr, HHC00166, "E", pszProgName, pOp, pIF, errno, strerror( errno ));
+            }
+            continue;
+        }
+#endif // defined( HERC_TUN_ROUTE6 )
 
 #endif // defined( HAVE_NET_IF_UTUN_H )
 

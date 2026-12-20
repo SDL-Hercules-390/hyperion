@@ -942,12 +942,19 @@ int             TUNTAP_SetUtunIPAddr6( char*  pszNetDevName,
     return TUNTAP_IOCtl( 0, HERC_SIOCAIFADDR_IN6, (char*)&hifr );
 }
 
+#endif // defined( ENABLE_IPV6 )
+
+#endif // defined( HAVE_NET_IF_UTUN_H )
+
+#if defined( HERC_TUN_ROUTE6 )
+
 //
 // TUNTAP_SetRoute6
 //
-// Add (bAdd != 0) or delete an IPv6 route through the utun interface
-// itself, for the prefix pAddr6/iPfxLen or, with a /128, for the host
-// pAddr6, as 'route -n add -inet6 -prefixlen iPfxLen pAddr6 -interface
+// Add (bAdd != 0) or delete an IPv6 route through the TUN (Linux) or
+// utun (macOS) interface itself, for the prefix pAddr6/iPfxLen or, with
+// a /128, for the host pAddr6, as 'ip -6 route add pAddr6/iPfxLen dev
+// tunX' or 'route -n add -inet6 -prefixlen iPfxLen pAddr6 -interface
 // utunX' would. hercifc ignores adding a route that's already there,
 // and deleting one that's already gone.
 //
@@ -972,14 +979,12 @@ int             TUNTAP_SetRoute6( char*  pszNetDevName,
     STRLCPY( hifr.rt6req.ifname, pszNetDevName );
     memcpy( &hifr.rt6req.dst, pAddr6, sizeof( hifr.rt6req.dst ) );
     hifr.rt6req.pfxlen = iPfxLen;
-    hifr.hifr_afamily  = HIFR_AF_INET6_ROUTE_DARWIN;
+    hifr.hifr_afamily  = HIFR_AF_INET6_ROUTE;
 
     return TUNTAP_IOCtl( 0, bAdd ? HERC_RTADD6 : HERC_RTDEL6, (char*)&hifr );
 }
 
-#endif // defined( ENABLE_IPV6 )
-
-#endif // defined( HAVE_NET_IF_UTUN_H )
+#endif // defined( HERC_TUN_ROUTE6 )
 
 //
 // TUNTAP_SetNetMask
@@ -1677,6 +1682,11 @@ static int      IFC_IOCtl( int fd, unsigned long int iRequest, char* argp )
     case              HERC_RTDEL6:
         request_name="RTM_DELETE inet6"; break;
 #endif
+#elif defined( HERC_TUN_ROUTE6 )
+    case              HERC_RTADD6:
+        request_name="SIOCADDRT inet6"; break;
+    case              HERC_RTDEL6:
+        request_name="SIOCDELRT inet6"; break;
 #endif // defined( HAVE_NET_IF_UTUN_H )
 
     case              SIOCSIFDSTADDR:

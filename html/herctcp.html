@@ -530,8 +530,7 @@ address <code>2001:db8:0:1::24</code> on the LAN):
     the kernel route the guest's prefix into the TUN interface, and on
     macOS it makes Hercules add that route to the utun interface.  Guest
     addresses outside the prefix (e.g. a VIPA) get a host route into the
-    utun from Hercules on macOS while the guest has them; on Linux, add
-    such routes yourself.
+    TUN or utun from Hercules while the guest has them.
 <li>IP forwarding must be enabled on the host, for IPv4 and IPv6 (see
     <a href="#forwarding">Enabling IP forwarding</a>).
 <li>The other systems on the LAN need a route for the guest's prefix via the

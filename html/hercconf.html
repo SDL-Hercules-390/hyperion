@@ -3950,23 +3950,23 @@ FISH TEST...
                     is used to produce an equivalent subnet mask.
                     <p>
                     This is the host's end of the link, so it must not be one
-                    of the guest's own addresses: on macOS a guest address
-                    equal to it is refused with message HHC05112W.
+                    of the guest's own addresses: in Layer&nbsp;3 mode on
+                    Linux and macOS a guest address equal to it is refused
+                    with message HHC05112W.
                     Specifying a <code>/64</code> prefix is recommended:
                     <ul>
                     <li>On Linux the prefix size is what makes the kernel
                         route the guest's prefix into the TUN interface.
-                        Without it (i.e. <code>/128</code>) the host has no
-                        route to the guest's IPv6 addresses at all.
                     <li>On macOS (utun) Hercules assigns the address to the
                         utun with this prefix size, and routes the whole
-                        prefix into the utun, so that all the guest's
-                        addresses in it can be reached. Each guest address
-                        outside the prefix (e.g. a VIPA) gets a host route of
-                        its own, removed again when the guest deletes the
-                        address. Without a prefix size every guest address
-                        gets a host route.
+                        prefix into the utun.
                     </ul>
+                    Either way all the guest's addresses in the prefix can
+                    be reached. In Layer&nbsp;3 mode each guest address
+                    outside the prefix (e.g. a VIPA) gets a host route of
+                    its own into the TUN or utun from Hercules, removed
+                    again when the guest deletes the address. Without a
+                    prefix size every guest address gets a host route.
                     <p>
                     In Layer&nbsp;3 mode (and not with <code>tap</code>, nor on
                     Windows) the emulated OSA acts as the guest's IPv6 router,
