@@ -496,6 +496,7 @@ EXTRA_DIST =                    \
      plo-02-extension-armode.list \
      plo-02-extension-armode.pdf  \
      plo-02-extension-armode.tst  \
+     plo-03-faults.tst          \
      popcnt.txt                 \
      pr.subtst                  \
      pr.tst                     \

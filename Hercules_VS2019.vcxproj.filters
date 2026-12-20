@@ -2417,6 +2417,9 @@
     <None Include="tests\plo-02-extension-armode.tst">
       <Filter>Other Files\tests\scripts\tst</Filter>
     </None>
+    <None Include="tests\plo-03-faults.tst">
+      <Filter>Other Files\tests\scripts\tst</Filter>
+    </None>
     <None Include="tests\pr.tst">
       <Filter>Other Files\tests\scripts\tst</Filter>
     </None>

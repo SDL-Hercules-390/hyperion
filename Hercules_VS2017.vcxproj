@@ -1114,6 +1114,7 @@
     <None Include="tests\plo-02-extension-armode.list" />
     <None Include="tests\plo-02-extension-armode.pdf" />
     <None Include="tests\plo-02-extension-armode.tst" />
+    <None Include="tests\plo-03-faults.tst" />
     <None Include="tests\pr.subtst" />
     <None Include="tests\pr.tst" />
     <None Include="tests\privop.asm" />
