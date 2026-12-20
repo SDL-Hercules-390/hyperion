@@ -659,6 +659,7 @@ EXTRA_DIST =                    \
      thder.txt                  \
      timeout.tst                \
      trace.txt                  \
+     trap-01-basic.tst          \
      trte.txt                   \
      wild.assemble              \
      wild.listing               \
