@@ -1082,6 +1082,8 @@ BYTE    sbyte;                          /* Source operand byte       */
 BYTE    fbyte;                          /* Fill byte                 */
 BYTE    pbyte;                          /* Pattern byte              */
 BYTE    rbyte;                          /* Result byte               */
+BYTE   *p1 = NULL, *p2 = NULL, *pw = NULL; /* Mainstor addresses    */
+int     fast;                           /* 1=operands in one page    */
 
     SS_L(inst, regs, l, b1, effective_addr1, b2, effective_addr2);
     PER_ZEROADDR_XCHECK2( regs, b1, b2 );
@@ -1099,6 +1101,28 @@ BYTE    rbyte;                          /* Result byte               */
     else
         trial_run = 0;
 
+    /* When neither operand crosses a page, translate each operand
+       once, where the byte by byte code would first access it */
+    fast = !trial_run && NOCROSSPAGE( effective_addr1, l );
+    if (fast)
+    {
+        ITIMER_SYNC( effective_addr1, l, regs );
+        p1 = MADDRL( effective_addr1, l+1, b1, regs, ACCTYPE_READ, regs->psw.pkey );
+    }
+
+#define ED_STORE( b )                                                   \
+    do {                                                                \
+        if (fast)                                                       \
+        {                                                               \
+            if (!pw)                                                    \
+                pw = MADDRL( effective_addr1, l+1, b1, regs,            \
+                             ACCTYPE_WRITE, regs->psw.pkey );           \
+            pw[i] = (b);                                                \
+        }                                                               \
+        else                                                            \
+            ARCH_DEP(vstoreb) ( (b), addr1, b1, regs );                 \
+    } while (0)
+
     for(;trial_run >= 0; trial_run--)
     {
         /* Initialize variables */
@@ -1113,7 +1137,7 @@ BYTE    rbyte;                          /* Result byte               */
         for (i = 0, d = 0; i < l+1; i++)
         {
             /* Fetch pattern byte from first operand */
-            pbyte = ARCH_DEP(vfetchb) ( addr1, b1, regs );
+            pbyte = fast ? p1[i] : ARCH_DEP(vfetchb) ( addr1, b1, regs );
 
             /* The first pattern byte is also the fill byte */
             if (i == 0) fbyte = pbyte;
@@ -1126,7 +1150,17 @@ BYTE    rbyte;                          /* Result byte               */
                 if (d == 0)
                 {
                     /* Fetch source byte and extract left digit */
-                    sbyte = ARCH_DEP(vfetchb) ( addr2, b2, regs );
+                    if (!fast)
+                        sbyte = ARCH_DEP(vfetchb) ( addr2, b2, regs );
+                    else
+                    {
+                        if (!p2)
+                        {
+                            ITIMER_SYNC( effective_addr2, l, regs );
+                            p2 = MADDRL( effective_addr2, l+1, b2, regs, ACCTYPE_READ, regs->psw.pkey );
+                        }
+                        sbyte = p2[addr2 - effective_addr2];
+                    }
                     h = sbyte >> 4;
                     sbyte &= 0x0F;
                     d = 1;
@@ -1170,7 +1204,7 @@ BYTE    rbyte;                          /* Result byte               */
                    or by a zoned decimal digit */
                 rbyte = (sig == 0 && h == 0) ? fbyte : (0xF0 | h);
                 if(!trial_run)
-                    ARCH_DEP(vstoreb) ( rbyte, addr1, b1, regs );
+                    ED_STORE( rbyte );
                 else
                     ARCH_DEP(validate_operand) (addr1, b1, 0, ACCTYPE_WRITE_SKP, regs);
 
@@ -1202,7 +1236,7 @@ BYTE    rbyte;                          /* Result byte               */
             else if (pbyte == 0x22)
             {
                 if(!trial_run)
-                    ARCH_DEP(vstoreb) ( fbyte, addr1, b1, regs );
+                    ED_STORE( fbyte );
                 else
                     ARCH_DEP(validate_operand) (addr1, b1, 0, ACCTYPE_WRITE_SKP, regs);
                 sig = 0;
@@ -1217,14 +1251,14 @@ BYTE    rbyte;                          /* Result byte               */
                 if (sig == 0)
                 {
                     if (!trial_run)
-                        ARCH_DEP(vstoreb) ( fbyte, addr1, b1, regs );
+                        ED_STORE( fbyte );
                     else
                         ARCH_DEP(validate_operand) (addr1, b1, 0, ACCTYPE_WRITE_SKP, regs);
                 }
                 else /* store message byte */
                 {
                     if (!trial_run)
-                        ARCH_DEP(vstoreb) ( pbyte, addr1, b1, regs );
+                        ED_STORE( pbyte );
                     else
                         ARCH_DEP(validate_operand) (addr1, b1, 0, ACCTYPE_WRITE_SKP, regs);
                 }
@@ -1237,6 +1271,12 @@ BYTE    rbyte;                          /* Result byte               */
         } /* end for(i) */
 
     } /* end for(trial_run) */
+#undef ED_STORE
+
+    if (pw)
+    {
+        ITIMER_UPDATE( effective_addr1, l, regs );
+    }
 
     /* Replace condition code 2 by condition code 1 if the
        significance indicator is on at the end of editing */
