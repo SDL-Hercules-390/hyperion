@@ -658,6 +658,7 @@ EXTRA_DIST =                    \
      text2tst.rexx              \
      thder.txt                  \
      timeout.tst                \
+     tpei.tst                   \
      trace.txt                  \
      trte.txt                   \
      wild.assemble              \

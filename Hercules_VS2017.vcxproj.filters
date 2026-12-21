@@ -2462,6 +2462,9 @@
     <None Include="tests\stidp-force.tst">
       <Filter>Other Files\tests\scripts\tst</Filter>
     </None>
+    <None Include="tests\tpei.tst">
+      <Filter>Other Files\tests\scripts\tst</Filter>
+    </None>
     <None Include="tests\timeout.tst">
       <Filter>Other Files\tests\scripts\tst</Filter>
     </None>

@@ -1251,6 +1251,7 @@
     <None Include="tests\tapebsf.subtst" />
     <None Include="tests\tests.conf" />
     <None Include="tests\text2tst.rexx" />
+    <None Include="tests\tpei.tst" />
     <None Include="tests\timeout.tst" />
     <None Include="tests\wild.assemble" />
     <None Include="tests\wild.listing" />
