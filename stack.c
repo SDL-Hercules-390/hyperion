@@ -170,6 +170,7 @@ int  i;
 
     /* Obtain the DUCT origin from control register 2 */
     ducto = regs->CR(2) & CR2_DUCTO;
+    ducto = APPLY_PREFIXING( ducto, regs->PX );
 
     /* Program check if DUCT origin address is invalid */
     if (ducto > regs->mainlim)
@@ -180,6 +181,16 @@ int  i;
 
     if(!(duct11 & DUCT11_TE))
         ARCH_DEP(program_interrupt) (regs, PGM_SPECIAL_OPERATION_EXCEPTION);
+
+    /* All control instructions are restricted in transaction mode;
+       this has priority 7.D, after the exceptions above */
+    TXF_INSTR_CHECK( regs );
+
+  #ifdef FEATURE_TRACING
+    /* Trace exceptions come before access exceptions for the TCB */
+    if (regs->CR(12) & CR12_BRTRACE)
+        ARCH_DEP(trace_br_check) (regs);
+  #endif /*FEATURE_TRACING*/
 
     /* Isolate the Trap Control Block Address */
     tcba = duct11 & DUCT11_TCBA;
@@ -207,6 +218,13 @@ int  i;
     FETCH_FW(trap_ia, regs->mainstor + atcba);
     trap_ia &= 0x7FFFFFFF;
 
+#if defined(FEATURE_001_ZARCH_INSTALLED_FACILITY)
+    /* Special operation exception if P == 0 and EA == 1, recognized
+       before access exceptions for the trap save area */
+    if(!(tcba0 & TCB0_P) && regs->psw.amode64)
+        ARCH_DEP(program_interrupt) (regs, PGM_SPECIAL_OPERATION_EXCEPTION);
+#endif /*defined(FEATURE_001_ZARCH_INSTALLED_FACILITY)*/
+
     /* Calculate last byte stored */
     lastbyte = tsao + 95
 #if defined(FEATURE_001_ZARCH_INSTALLED_FACILITY)
@@ -216,7 +234,7 @@ int  i;
 
     /* Use abs_trap_addr as it conforms to trap save area access */
     tsaa1 = tsaa2 = ARCH_DEP(abs_trap_addr) (tsao, regs, ACCTYPE_WRITE);
-    if((tsaa1 & PAGEFRAME_PAGEMASK) != (lastbyte & PAGEFRAME_PAGEMASK))
+    if((tsao & PAGEFRAME_PAGEMASK) != (lastbyte & PAGEFRAME_PAGEMASK))
     {
         tsao = lastbyte & PAGEFRAME_PAGEMASK;
         tsaa2 = ARCH_DEP(abs_trap_addr) (tsao, regs, ACCTYPE_WRITE);
@@ -225,12 +243,6 @@ int  i;
     if (tsaa1 != tsaa2)
         ARCH_DEP( or_storage_key )( tsaa2, STORKEY_CHANGE );
 
-
-#if defined(FEATURE_001_ZARCH_INSTALLED_FACILITY)
-    /* Special operation exception if P == 0 and EA == 1 */
-    if(!(tcba0 & TCB0_P) && regs->psw.amode64)
-        ARCH_DEP(program_interrupt) (regs, PGM_SPECIAL_OPERATION_EXCEPTION);
-#endif /*defined(FEATURE_001_ZARCH_INSTALLED_FACILITY)*/
 
   #ifdef FEATURE_TRACING
     if (regs->CR(12) & CR12_BRTRACE)
@@ -257,7 +269,7 @@ int  i;
         tsaa1 = tsaa2;
 
     /* Bits 33-63 of Second-Op address of TRAP4 at offset +8 */
-    STORE_FW(regs->mainstor + tsaa1, trap_operand);
+    STORE_FW(regs->mainstor + tsaa1, trap_operand & 0x7FFFFFFF);
     /* Access register 15 at offset +12 */
     STORE_FW(regs->mainstor + tsaa1 + 4, regs->AR(15));
 
@@ -346,8 +358,13 @@ int  i;
         SET_BEAR_REG( regs, regs->ip - 2 );
     }
 
+    /* The 64-bit addressing mode stays, the 24-bit mode becomes 31-bit */
     regs->psw.amode = 1;
+#if defined(FEATURE_001_ZARCH_INSTALLED_FACILITY)
+    regs->psw.AMASK = regs->psw.amode64 ? AMASK64 : AMASK31;
+#else
     regs->psw.AMASK = AMASK31;
+#endif
     SET_PSW_IA_AND_MAYBE_IP(regs, trap_ia);
     /* set PSW to primary space */
     regs->psw.asc = 0;

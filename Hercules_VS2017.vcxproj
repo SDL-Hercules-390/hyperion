@@ -1252,6 +1252,7 @@
     <None Include="tests\tests.conf" />
     <None Include="tests\text2tst.rexx" />
     <None Include="tests\timeout.tst" />
+    <None Include="tests\trap-01-basic.tst" />
     <None Include="tests\wild.assemble" />
     <None Include="tests\wild.listing" />
     <None Include="tests\wild.tst" />

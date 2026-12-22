@@ -2861,6 +2861,7 @@ int  ARCH_DEP( program_return_unstack ) (REGS *regs, RADR *lsedap, int *rc);
 
 /* Functions in module trace.c */
 CREG  ARCH_DEP( trace_br ) (int amode, VADR ia, REGS *regs);
+void  ARCH_DEP( trace_br_check ) (REGS *regs);
 
 #if defined( _FEATURE_ZSIE )
 U32  s390_trace_br (int amode, U32 ia, REGS *regs);

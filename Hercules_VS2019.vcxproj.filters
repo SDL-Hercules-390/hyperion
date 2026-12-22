@@ -2465,6 +2465,9 @@
     <None Include="tests\timeout.tst">
       <Filter>Other Files\tests\scripts\tst</Filter>
     </None>
+    <None Include="tests\trap-01-basic.tst">
+      <Filter>Other Files\tests\scripts\tst</Filter>
+    </None>
     <None Include="tests\TRE-01-basic.tst">
       <Filter>Other Files\tests\scripts\tst</Filter>
     </None>
