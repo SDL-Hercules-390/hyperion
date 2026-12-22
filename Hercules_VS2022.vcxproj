@@ -959,6 +959,7 @@
     <None Include="tests\cmd-rv-4K-64.subxxx" />
     <None Include="tests\cmd-rv.xxx" />
     <None Include="tests\cr.tst" />
+    <None Include="tests\decimal.tst" />
     <None Include="tests\CU12-01-xpage.asm" />
     <None Include="tests\CU12-01-xpage.core" />
     <None Include="tests\CU12-01-xpage.list" />

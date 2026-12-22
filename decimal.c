@@ -563,6 +563,53 @@ int     temp3, temp4, temp5, qtest;     /* Work areas for algorithm  */
 
 } /* end function divide_decimal */
 
+
+/*-------------------------------------------------------------------*/
+/* Packed decimal operands of up to 8 bytes (15 digits) fit in 64    */
+/* bits, so the instructions do their arithmetic in binary for them  */
+/*-------------------------------------------------------------------*/
+static const U64 dec_pow10[16] = {
+    1ULL, 10ULL, 100ULL, 1000ULL, 10000ULL, 100000ULL, 1000000ULL,
+    10000000ULL, 100000000ULL, 1000000000ULL, 10000000000ULL,
+    100000000000ULL, 1000000000000ULL, 10000000000000ULL,
+    100000000000000ULL, 1000000000000000ULL };
+
+/* Binary value of the 15 digits of an 8-byte packed decimal field,  */
+/* whose sign is in the low-order 4 bits; -1 if a digit is not 0-9   */
+static INLINE S64 dec64_value( U64 x )
+{
+U64     d = x >> 4;
+
+    /* A digit is greater than 9 if bit 0 and bit 1 or 2 are one */
+    if (d & 0x8888888888888888ULL & ((d << 1) | (d << 2)))
+        return -1;
+    d = (d & 0x0F0F0F0F0F0F0F0FULL) + ((d >>  4) & 0x0F0F0F0F0F0F0F0FULL) * 10;
+    d = (d & 0x00FF00FF00FF00FFULL) + ((d >>  8) & 0x00FF00FF00FF00FFULL) * 100;
+    d = (d & 0x0000FFFF0000FFFFULL) + ((d >> 16) & 0x0000FFFF0000FFFFULL) * 10000;
+    return (S64)((d & 0xFFFFFFFF) + (d >> 32) * 100000000);
+}
+
+/* 8-byte packed decimal field with the low-order 15 digits of v     */
+static INLINE U64 dec64_packed( U64 v, int sign )
+{
+U64     x = (sign < 0) ? 0x0D : 0x0C;
+int     s;
+
+    for (s = 4; v != 0 && s < 64; s += 4, v /= 10)
+        x |= (v % 10) << s;
+    return x;
+}
+
+/* Number of significant digits of v                                 */
+static INLINE int dec64_digits( U64 v )
+{
+int     n = 0;
+
+    while (n < 16 && v >= dec_pow10[n])
+        n++;
+    return n;
+}
+
 #endif /*!defined(_DECIMAL_C)*/
 
 /*-------------------------------------------------------------------*/
@@ -691,6 +738,87 @@ BYTE    pack[MAX_DECIMAL_LENGTH];       /* Packed decimal work area  */
 
 } /* end function ARCH_DEP(store_decimal) */
 
+/*-------------------------------------------------------------------*/
+/* Load a packed decimal operand of 1 to 8 bytes as a binary value,  */
+/* with the same checks as load_decimal                              */
+/*-------------------------------------------------------------------*/
+static INLINE void ARCH_DEP(load_dec64) (VADR addr, int len, int arn,
+                        REGS *regs, U64 *value, int *sign)
+{
+BYTE    pack[8] = {0};                  /* Packed decimal work area  */
+U64     x;                              /* The 8-byte packed field   */
+S64     v;                              /* Its value                 */
+
+    ARCH_DEP(vfetchc) (pack+sizeof(pack)-len-1, len, addr, arn, regs);
+    x = fetch_dw( pack );
+
+    if ((v = dec64_value( x )) < 0 || (x & 0x0F) < 0x0A)
+    {
+        regs->dxc = DXC_DECIMAL;
+        ARCH_DEP(program_interrupt) (regs, PGM_DATA_EXCEPTION);
+    }
+    *value = (U64) v;
+    *sign = ((x & 0x0F) == 0x0B || (x & 0x0F) == 0x0D) ? -1 : 1;
+}
+
+/*-------------------------------------------------------------------*/
+/* Store the low-order digits of a binary value of up to 16 digits   */
+/* and a sign into a packed decimal operand, like store_decimal      */
+/*-------------------------------------------------------------------*/
+static void ARCH_DEP(store_dec64) (VADR addr, int len, int arn,
+                        REGS *regs, U64 value, int sign)
+{
+BYTE    pack[MAX_DECIMAL_LENGTH] = {0}; /* Packed decimal work area  */
+
+    /* if operand crosses page, make sure both pages are accessible */
+    if((addr & PAGEFRAME_PAGEMASK) !=
+        ((addr + len) & PAGEFRAME_PAGEMASK))
+        ARCH_DEP(validate_operand) (addr, arn, len, ACCTYPE_WRITE_SKP, regs);
+
+    store_dw( pack+8, dec64_packed( value, sign ));
+    ARCH_DEP(vstorec) (pack+sizeof(pack)-len-1, len, addr, arn, regs);
+}
+
+/*-------------------------------------------------------------------*/
+/* AP and SP (sub = 1) with operands of 1 to 8 bytes                 */
+/*-------------------------------------------------------------------*/
+static void ARCH_DEP(add_dec64) (VADR addr1, int l1, int b1, VADR addr2,
+                        int l2, int b2, REGS *regs, int sub)
+{
+U64     v1, v2, v3;                     /* Values of operands/result */
+int     sign1, sign2, sign3;            /* Sign of operands & result */
+int     cc;                             /* Condition code            */
+
+    ARCH_DEP(load_dec64) (addr1, l1, b1, regs, &v1, &sign1);
+    ARCH_DEP(load_dec64) (addr2, l2, b2, regs, &v2, &sign2);
+    if (sub)
+        sign2 = -sign2;
+
+    if (sign1 == sign2)
+        v3 = v1 + v2, sign3 = sign1;
+    else if (v1 >= v2)
+        v3 = v1 - v2, sign3 = sign1;
+    else
+        v3 = v2 - v1, sign3 = sign2;
+
+    cc = (v3 == 0) ? 0 : (sign3 < 0) ? 1 : 2;
+
+    /* Overflow if result exceeds first operand length */
+    if (v3 >= dec_pow10[l1*2 + 1])
+        cc = 3;
+
+    /* Set positive sign if result is zero */
+    if (v3 == 0)
+        sign3 = 1;
+
+    ARCH_DEP(store_dec64) (addr1, l1, b1, regs, v3, sign3);
+    regs->psw.cc = cc;
+
+    /* Program check if overflow and PSW program mask is set */
+    if (cc == 3 && DOMASK(&regs->psw))
+        ARCH_DEP(program_interrupt) (regs, PGM_DECIMAL_OVERFLOW_EXCEPTION);
+}
+
 
 /*-------------------------------------------------------------------*/
 /* FA   AP    - Add Decimal                                   [SS-b] */
@@ -711,6 +839,12 @@ int     sign1, sign2, sign3;            /* Sign of operands & result */
     SS(inst, regs, l1, l2, b1, effective_addr1, b2, effective_addr2);
     PER_ZEROADDR_XCHECK2( regs, b1, b2 );
     TXFC_INSTR_CHECK( regs );
+
+    if (l1 <= 7 && l2 <= 7)
+    {
+        ARCH_DEP(add_dec64) (effective_addr1, l1, b1, effective_addr2, l2, b2, regs, 0);
+        return;
+    }
 
     /* Load operands into work areas */
     ARCH_DEP(load_decimal) (effective_addr1, l1, b1, regs, dec1, &count1, &sign1);
@@ -787,6 +921,22 @@ int     rc;                             /* Return code               */
     PER_ZEROADDR_XCHECK2( regs, b1, b2 );
     TXFC_INSTR_CHECK( regs );
 
+    if (l1 <= 7 && l2 <= 7)
+    {
+        U64 v1, v2;
+        ARCH_DEP(load_dec64) (effective_addr1, l1, b1, regs, &v1, &sign1);
+        ARCH_DEP(load_dec64) (effective_addr2, l2, b2, regs, &v2, &sign2);
+        if (v1 == 0 && v2 == 0)
+            regs->psw.cc = 0;
+        else if (sign1 != sign2)
+            regs->psw.cc = (sign1 < 0) ? 1 : 2;
+        else if (v1 != v2)
+            regs->psw.cc = ((v1 < v2) == (sign1 > 0)) ? 1 : 2;
+        else
+            regs->psw.cc = 0;
+        return;
+    }
+
     /* Load operands into work areas */
     ARCH_DEP(load_decimal) (effective_addr1, l1, b1, regs, dec1, &count1, &sign1);
     ARCH_DEP(load_decimal) (effective_addr2, l2, b2, regs, dec2, &count2, &sign2);
@@ -853,6 +1003,21 @@ int     signq, signr;                   /* Sign of quotient/remainder*/
     if (l2 > 7 || l2 >= l1)
         ARCH_DEP(program_interrupt) (regs, PGM_SPECIFICATION_EXCEPTION);
 
+    if (l1 <= 7)
+    {
+        U64 v1, v2;
+        ARCH_DEP(load_dec64) (effective_addr1, l1, b1, regs, &v1, &sign1);
+        ARCH_DEP(load_dec64) (effective_addr2, l2, b2, regs, &v2, &sign2);
+        /* Divide exception if the quotient has more digits than
+           the 2*(l1-l2)-1 that its field can hold */
+        if (v2 == 0 || v2 <= v1 / dec_pow10[(l1-l2)*2 - 1])
+            ARCH_DEP(program_interrupt) (regs, PGM_DECIMAL_DIVIDE_EXCEPTION);
+        ARCH_DEP(store_dec64) (effective_addr1, l1, b1, regs, v1 % v2, sign1);
+        ARCH_DEP(store_dec64) (effective_addr1, l1-l2-1, b1, regs, v1 / v2,
+                               (sign1 == sign2) ? 1 : -1);
+        return;
+    }
+
     /* Load operands into work areas */
     ARCH_DEP(load_decimal) (effective_addr1, l1, b1, regs, dec1, &count1, &sign1);
     ARCH_DEP(load_decimal) (effective_addr2, l2, b2, regs, dec2, &count2, &sign2);
@@ -917,6 +1082,8 @@ BYTE    sbyte;                          /* Source operand byte       */
 BYTE    fbyte;                          /* Fill byte                 */
 BYTE    pbyte;                          /* Pattern byte              */
 BYTE    rbyte;                          /* Result byte               */
+BYTE   *p1 = NULL, *p2 = NULL, *pw = NULL; /* Mainstor addresses    */
+int     fast;                           /* 1=operands in one page    */
 
     SS_L(inst, regs, l, b1, effective_addr1, b2, effective_addr2);
     PER_ZEROADDR_XCHECK2( regs, b1, b2 );
@@ -934,6 +1101,28 @@ BYTE    rbyte;                          /* Result byte               */
     else
         trial_run = 0;
 
+    /* When neither operand crosses a page, translate each operand
+       once, where the byte by byte code would first access it */
+    fast = !trial_run && NOCROSSPAGE( effective_addr1, l );
+    if (fast)
+    {
+        ITIMER_SYNC( effective_addr1, l, regs );
+        p1 = MADDRL( effective_addr1, l+1, b1, regs, ACCTYPE_READ, regs->psw.pkey );
+    }
+
+#define ED_STORE( b )                                                   \
+    do {                                                                \
+        if (fast)                                                       \
+        {                                                               \
+            if (!pw)                                                    \
+                pw = MADDRL( effective_addr1, l+1, b1, regs,            \
+                             ACCTYPE_WRITE, regs->psw.pkey );           \
+            pw[i] = (b);                                                \
+        }                                                               \
+        else                                                            \
+            ARCH_DEP(vstoreb) ( (b), addr1, b1, regs );                 \
+    } while (0)
+
     for(;trial_run >= 0; trial_run--)
     {
         /* Initialize variables */
@@ -948,7 +1137,7 @@ BYTE    rbyte;                          /* Result byte               */
         for (i = 0, d = 0; i < l+1; i++)
         {
             /* Fetch pattern byte from first operand */
-            pbyte = ARCH_DEP(vfetchb) ( addr1, b1, regs );
+            pbyte = fast ? p1[i] : ARCH_DEP(vfetchb) ( addr1, b1, regs );
 
             /* The first pattern byte is also the fill byte */
             if (i == 0) fbyte = pbyte;
@@ -961,7 +1150,17 @@ BYTE    rbyte;                          /* Result byte               */
                 if (d == 0)
                 {
                     /* Fetch source byte and extract left digit */
-                    sbyte = ARCH_DEP(vfetchb) ( addr2, b2, regs );
+                    if (!fast)
+                        sbyte = ARCH_DEP(vfetchb) ( addr2, b2, regs );
+                    else
+                    {
+                        if (!p2)
+                        {
+                            ITIMER_SYNC( effective_addr2, l, regs );
+                            p2 = MADDRL( effective_addr2, l+1, b2, regs, ACCTYPE_READ, regs->psw.pkey );
+                        }
+                        sbyte = p2[addr2 - effective_addr2];
+                    }
                     h = sbyte >> 4;
                     sbyte &= 0x0F;
                     d = 1;
@@ -1005,7 +1204,7 @@ BYTE    rbyte;                          /* Result byte               */
                    or by a zoned decimal digit */
                 rbyte = (sig == 0 && h == 0) ? fbyte : (0xF0 | h);
                 if(!trial_run)
-                    ARCH_DEP(vstoreb) ( rbyte, addr1, b1, regs );
+                    ED_STORE( rbyte );
                 else
                     ARCH_DEP(validate_operand) (addr1, b1, 0, ACCTYPE_WRITE_SKP, regs);
 
@@ -1037,7 +1236,7 @@ BYTE    rbyte;                          /* Result byte               */
             else if (pbyte == 0x22)
             {
                 if(!trial_run)
-                    ARCH_DEP(vstoreb) ( fbyte, addr1, b1, regs );
+                    ED_STORE( fbyte );
                 else
                     ARCH_DEP(validate_operand) (addr1, b1, 0, ACCTYPE_WRITE_SKP, regs);
                 sig = 0;
@@ -1052,14 +1251,14 @@ BYTE    rbyte;                          /* Result byte               */
                 if (sig == 0)
                 {
                     if (!trial_run)
-                        ARCH_DEP(vstoreb) ( fbyte, addr1, b1, regs );
+                        ED_STORE( fbyte );
                     else
                         ARCH_DEP(validate_operand) (addr1, b1, 0, ACCTYPE_WRITE_SKP, regs);
                 }
                 else /* store message byte */
                 {
                     if (!trial_run)
-                        ARCH_DEP(vstoreb) ( pbyte, addr1, b1, regs );
+                        ED_STORE( pbyte );
                     else
                         ARCH_DEP(validate_operand) (addr1, b1, 0, ACCTYPE_WRITE_SKP, regs);
                 }
@@ -1072,6 +1271,12 @@ BYTE    rbyte;                          /* Result byte               */
         } /* end for(i) */
 
     } /* end for(trial_run) */
+#undef ED_STORE
+
+    if (pw)
+    {
+        ITIMER_UPDATE( effective_addr1, l, regs );
+    }
 
     /* Replace condition code 2 by condition code 1 if the
        significance indicator is on at the end of editing */
@@ -1115,6 +1320,22 @@ int     carry;                          /* Carry indicator           */
        or is equal to or greater than the first operand length */
     if (l2 > 7 || l2 >= l1)
         ARCH_DEP(program_interrupt) (regs, PGM_SPECIFICATION_EXCEPTION);
+
+    if (l1 <= 7)
+    {
+        U64 v1, v2;
+        ARCH_DEP(load_dec64) (effective_addr1, l1, b1, regs, &v1, &sign1);
+        ARCH_DEP(load_dec64) (effective_addr2, l2, b2, regs, &v2, &sign2);
+        if (l2 > l1 - (dec64_digits( v1 )/2 + 1))
+        {
+            regs->dxc = DXC_DECIMAL;
+            ARCH_DEP(program_interrupt) (regs, PGM_DATA_EXCEPTION);
+        }
+        /* The check above keeps the product below 10**14 */
+        ARCH_DEP(store_dec64) (effective_addr1, l1, b1, regs, v1 * v2,
+                               (sign1 == sign2) ? 1 : -1);
+        return;
+    }
 
     /* Load operands into work areas */
     ARCH_DEP(load_decimal) (effective_addr1, l1, b1, regs, dec1, &count1, &sign1);
@@ -1181,6 +1402,42 @@ int     carry;                          /* Carry indicator           */
     SS(inst, regs, l1, i3, b1, effective_addr1, b2, effective_addr2);
     PER_ZEROADDR_XCHECK( regs, b1 );
     TXFC_INSTR_CHECK( regs );
+
+    if (l1 <= 7)
+    {
+        U64 v;
+        int n;
+        ARCH_DEP(load_dec64) (effective_addr1, l1, b1, regs, &v, &sign);
+        if (i3 > 9)
+        {
+            regs->dxc = DXC_DECIMAL;
+            ARCH_DEP(program_interrupt) (regs, PGM_DATA_EXCEPTION);
+        }
+        n = effective_addr2 & 0x3F;
+        if (n < 32)
+        {
+            /* Shift left; only the low-order 15 digits can be stored */
+            cc = (v == 0) ? 0 : (sign < 0) ? 1 : 2;
+            if (v != 0 && n > (l1+1)*2 - 1 - dec64_digits( v ))
+                cc = 3;
+            v = (n >= 15) ? 0 : (v % dec_pow10[15 - n]) * dec_pow10[n];
+        }
+        else
+        {
+            /* Shift right by 1 to 32 digits and round */
+            n = 64 - n;
+            carry = (n > 15) ? 0 : (int)((v / dec_pow10[n-1]) % 10 + i3) / 10;
+            v = ((n > 15) ? 0 : v / dec_pow10[n]) + carry;
+            cc = (v == 0) ? 0 : (sign < 0) ? 1 : 2;
+        }
+        if (cc == 0)
+            sign = +1;
+        ARCH_DEP(store_dec64) (effective_addr1, l1, b1, regs, v, sign);
+        regs->psw.cc = cc;
+        if (cc == 3 && DOMASK(&regs->psw))
+            ARCH_DEP(program_interrupt) (regs, PGM_DECIMAL_OVERFLOW_EXCEPTION);
+        return;
+    }
 
     /* Load operand into work area */
     ARCH_DEP(load_decimal) (effective_addr1, l1, b1, regs, dec, &count, &sign);
@@ -1278,6 +1535,12 @@ int     sign1, sign2, sign3;            /* Sign of operands & result */
     PER_ZEROADDR_XCHECK2( regs, b1, b2 );
     TXFC_INSTR_CHECK( regs );
 
+    if (l1 <= 7 && l2 <= 7)
+    {
+        ARCH_DEP(add_dec64) (effective_addr1, l1, b1, effective_addr2, l2, b2, regs, 1);
+        return;
+    }
+
     /* Load operands into work areas */
     ARCH_DEP(load_decimal) (effective_addr1, l1, b1, regs, dec1, &count1, &sign1);
     ARCH_DEP(load_decimal) (effective_addr2, l2, b2, regs, dec2, &count2, &sign2);
@@ -1351,6 +1614,22 @@ int     sign;                           /* Sign                      */
     SS(inst, regs, l1, l2, b1, effective_addr1, b2, effective_addr2);
     PER_ZEROADDR_XCHECK2( regs, b1, b2 );
     TXFC_INSTR_CHECK( regs );
+
+    if (l2 <= 7)
+    {
+        U64 v;
+        ARCH_DEP(load_dec64) (effective_addr2, l2, b2, regs, &v, &sign);
+        cc = (v == 0) ? 0 : (sign < 0) ? 1 : 2;
+        if (l1 < 7 && v >= dec_pow10[l1*2 + 1])
+            cc = 3;
+        if (v == 0)
+            sign = +1;
+        ARCH_DEP(store_dec64) (effective_addr1, l1, b1, regs, v, sign);
+        regs->psw.cc = cc;
+        if (cc == 3 && DOMASK(&regs->psw))
+            ARCH_DEP(program_interrupt) (regs, PGM_DECIMAL_OVERFLOW_EXCEPTION);
+        return;
+    }
 
     /* Load second operand into work area */
     ARCH_DEP(load_decimal) (effective_addr2, l2, b2, regs, dec, &count, &sign);

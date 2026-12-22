@@ -2312,6 +2312,9 @@
     <None Include="tests\cr.tst">
       <Filter>Other Files\tests\scripts\tst</Filter>
     </None>
+    <None Include="tests\decimal.tst">
+      <Filter>Other Files\tests\scripts\tst</Filter>
+    </None>
     <None Include="tests\csxtr.tst">
       <Filter>Other Files\tests\scripts\tst</Filter>
     </None>
