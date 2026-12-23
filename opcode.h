@@ -3864,6 +3864,10 @@ DEF_INST(vector_fp_maximum);
 DEF_INST(vector_fp_minimum);
 #endif
 
+#if defined( FEATURE_144_TEST_PEND_EXTERNAL_FACILITY )
+DEF_INST( test_pending_external_interruption );
+#endif
+
 #if defined( FEATURE_145_INS_REF_BITS_MULT_FACILITY )
 DEF_INST( insert_reference_bits_multiple );
 #endif

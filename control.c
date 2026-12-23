@@ -7834,6 +7834,34 @@ RADR    n;                              /* Real address              */
 #endif /* defined( FEATURE_TEST_BLOCK ) */
 
 
+#if defined( FEATURE_144_TEST_PEND_EXTERNAL_FACILITY )
+/*-------------------------------------------------------------------*/
+/* B9A1 TPEI  - Test Pending External Interruption             [RRE] */
+/*-------------------------------------------------------------------*/
+DEF_INST( test_pending_external_interruption )
+{
+int     r1, r2;                         /* Register numbers          */
+U64     pending;                        /* Tested subclasses pending */
+
+    RRE( inst, regs, r1, r2 );
+
+    TXF_INSTR_CHECK( regs );
+    PRIV_CHECK( regs );
+
+    SIE_INTERCEPT( regs );
+
+    /* GR bits 48-50 are the IC_MALFALT, IC_EMERSIG and IC_EXTCALL
+       bits; bit 30 (warning track) is never pending here. Pending
+       is tested regardless of CR0 and PSW bit 7.                    */
+    pending = regs->GR_G( r2 ) & regs->ints_state
+            & (BIT( IC_MALFALT ) | BIT( IC_EMERSIG ) | BIT( IC_EXTCALL ));
+
+    regs->GR_G( r1 ) = pending;
+    regs->psw.cc = pending ? 1 : 0;
+}
+#endif /* defined( FEATURE_144_TEST_PEND_EXTERNAL_FACILITY ) */
+
+
 /*-------------------------------------------------------------------*/
 /* E501 TPROT - Test Protection                                [SSE] */
 /*-------------------------------------------------------------------*/

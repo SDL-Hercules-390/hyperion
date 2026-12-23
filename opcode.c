@@ -861,6 +861,10 @@ DISABLE_GCC_UNUSED_FUNCTION_WARNING;
      UNDEF_INST(vector_fp_minimum);
 #endif
 
+#if !defined( FEATURE_144_TEST_PEND_EXTERNAL_FACILITY )
+ UNDEF_INST( test_pending_external_interruption )
+#endif
+
 #if !defined( FEATURE_145_INS_REF_BITS_MULT_FACILITY )
  UNDEF_INST( insert_reference_bits_multiple )
 #endif
@@ -4646,7 +4650,7 @@ static INSTR_FUNC gen_opcode_b9xx[256][NUM_INSTR_TAB_PTRS] =
  /*B99E*/ GENx___x___x900 ( "PTI"       , RRE  , ASMFMT_RRE      , program_transfer_with_instance                      ),
  /*B99F*/ GENx___x___x900 ( "SSAIR"     , RRE  , ASMFMT_RRE_R1   , set_secondary_asn_with_instance                     ),
  /*B9A0*/ GENx___x___x___ ,
- /*B9A1*/ GENx___x___x___ ,
+ /*B9A1*/ GENx___x___x900 ( "TPEI"      , RRE  , ASMFMT_RRE      , test_pending_external_interruption                  ),
  /*B9A2*/ GENx___x___x900 ( "PTF"       , RRE  , ASMFMT_RRE      , perform_topology_function                           ),
  /*B9A3*/ GENx___x___x___ ,
  /*B9B9*/ GENx___x___x___ ,
