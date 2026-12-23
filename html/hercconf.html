@@ -3897,6 +3897,15 @@ FISH TEST...
                     For example, a value of 24 produces a subnet mask of 255.255.255.0.
                     Otherwise the subnet mask must be specify via the
                     <code>netmask</code> parameter.
+                    <p>
+                    In Layer&nbsp;3 mode on Linux (TUN) and macOS (utun) this
+                    address is the host's end of a point-to-point link whose
+                    other end is the first IPv4 address the guest registers.
+                    Each further guest address (another HOME address, a VIPA)
+                    gets a host route into the TUN of its own, removed again
+                    when the guest deletes the address. If the guest deletes the address at
+                    the other end of the link, another of its addresses takes
+                    its place.
 
                     <p>
 
@@ -3939,6 +3948,56 @@ FISH TEST...
                     For IPv6 the prefix size can have a value from 0 to 128. If
                     not specified a value of 128 is assumed. The prefix size
                     is used to produce an equivalent subnet mask.
+                    <p>
+                    This is the host's end of the link, so it must not be one
+                    of the guest's own addresses: in Layer&nbsp;3 mode on
+                    Linux and macOS a guest address equal to it is refused
+                    with message HHC05112W.
+                    Specifying a <code>/64</code> prefix is recommended:
+                    <ul>
+                    <li>On Linux the prefix size is what makes the kernel
+                        route the guest's prefix into the TUN interface.
+                    <li>On macOS (utun) Hercules assigns the address to the
+                        utun with this prefix size, and routes the whole
+                        prefix into the utun.
+                    </ul>
+                    Either way all the guest's addresses in the prefix can
+                    be reached. In Layer&nbsp;3 mode each guest address
+                    outside the prefix (e.g. a VIPA) gets a host route of
+                    its own into the TUN or utun from Hercules, removed
+                    again when the guest deletes the address. Without a
+                    prefix size every guest address gets a host route.
+                    <p>
+                    In Layer&nbsp;3 mode (and not with <code>tap</code>, nor on
+                    Windows) the emulated OSA acts as the guest's IPv6 router,
+                    as a real OSA-Express does neighbor discovery on behalf of
+                    its guest:
+                    <ul>
+                    <li>Neighbor Solicitations from the guest are answered by
+                        Hercules itself, both for address resolution and for
+                        reachability checks. The guest's Duplicate Address
+                        Detection probes are not answered (so they succeed),
+                        unless they are for the host's address or for the
+                        OSA's router address.
+                    <li>Router Solicitations are answered with a Router
+                        Advertisement, and an unsolicited one is sent every 200
+                        seconds once the guest has registered an IPv6 address.
+                        It makes the OSA's link-local address the guest's
+                        default router, and, when a prefix size below 128 is
+                        given, advertises the <code>ipaddr6</code> prefix as
+                        on-link; a <code>/64</code> prefix may also be used by
+                        the guest for stateless address autoconfiguration.
+                    <li>On macOS the guest's neighbor discovery and multicast
+                        listener messages are handled by Hercules only and are
+                        not passed to the utun interface.
+                    </ul>
+                    <p>
+                    The OSA's router address is derived from the guest's MAC
+                    address; specify <code>hwaddr</code> if the guest's default
+                    router address should stay the same across Hercules
+                    restarts.
+                    See <a href="herctcp.html#ipv6">IPv6 with the QETH device</a>
+                    for a complete example.
                     <p>
 
                 <dt><code>hwaddr &nbsp;<em>MAC</em></code>

@@ -266,8 +266,16 @@ static void     makepfxmask6( char* ttpfxlen6, BYTE* pfxmask6 );
 static void     qeth_init_queues(DEVBLK *dev);
 static void     qeth_init_queue(DEVBLK *dev, int output);
 #if defined( ENABLE_IPV6 )
-static void     process_l3_icmpv6_packet(DEVBLK*, OSA_GRP*, IP6FRM*);
+static void     process_l3_icmpv6_packet(DEVBLK*, OSA_GRP*, IP6FRM*, int);
 static void     calculate_icmpv6_checksum(IP6FRM*, BYTE*, int);
+static BYTE*    locate_icmpv6(IP6FRM*, int, int*);
+#if !defined( OPTION_W32_CTCI )
+  #define QETH_IPV6_RA      /* The OSA sends IPv6 Router Advertisements  */
+static void     qeth_ra_timer(DEVBLK*, OSA_GRP*);
+#endif
+#if defined( HAVE_NET_IF_UTUN_H )
+static int      is_ndp_or_mld(BYTE*, int);
+#endif
 #endif
 
 /*-------------------------------------------------------------------*/
@@ -663,6 +671,162 @@ static bool tt32_multiple_ip_support()
 #endif
 
 
+/* The TUN (Linux) or utun (macOS) is a point-to-point link, whose    */
+/* IPv4 destination is one of the guest's addresses (see below).      */
+#if defined( HAVE_NET_IF_UTUN_H ) || \
+    (!defined( OPTION_W32_CTCI ) && defined( OPTION_TUNTAP_DELADD_ROUTES ))
+  #define QETH_TUN_PEER4
+#endif
+
+#if defined( QETH_TUN_PEER4 )
+/*-------------------------------------------------------------------*/
+/* Point the TUN's host IPv4 address at a guest IPv4 address         */
+/*-------------------------------------------------------------------*/
+/* One guest address is the TUN's point-to-point destination (the    */
+/* peer): the first one registered. Setting the destination again    */
+/* would replace it, leaving the earlier address unreachable from the */
+/* host, so each further guest address (a VIPA, another HOME address) */
+/* gets a host route of its own into the TUN instead. When the guest  */
+/* deletes the peer, another of its addresses takes its place.        */
+/* Layer 3 TUN/utun only: not with tap.                               */
+
+/* Is a guest IPv4 address one the host routes through the TUN?      */
+static int tun_routable4( const BYTE* ipaddr4 )
+{
+    if (ipaddr4[0] == 0)                        /* 0.0.0.0/8          */
+        return 0;
+    if (ipaddr4[0] >= 224)                      /* multicast and up   */
+        return 0;
+    return 1;
+}
+
+/* Does a guest IPv4 address need a host route of its own?           */
+static int tun_needs_route4( OSA_GRP* grp, const BYTE* ipaddr4 )
+{
+    if (!tun_routable4( ipaddr4 ))
+        return 0;
+    if (grp->tunpeer4set && memcmp( grp->tunpeer4, ipaddr4, 4 ) == 0)
+        return 0;                       /* (the peer)                  */
+    if (memcmp( ipaddr4, grp->confipaddr4, 4 ) == 0)
+        return 0;                       /* (the host's own address)    */
+    return 1;
+}
+
+/* Is a guest IPv4 address (still) in the table?                     */
+static int tun_registered4( OSA_GRP* grp, const BYTE* ipaddr4 )
+{
+    int i;
+    for (i = 0; i < OSA_MAXIPV4; i++)
+        if (grp->ipaddr4[i].type == IPV4_TYPE_INUSE
+            && memcmp( grp->ipaddr4[i].addr, ipaddr4, 4 ) == 0)
+            return 1;
+    return 0;
+}
+
+/* Add or delete a host route for a guest IPv4 address               */
+static void tun_route4( OSA_GRP* grp, BYTE* ipaddr4, int add )
+{
+#if defined( HAVE_NET_IF_UTUN_H )
+    TUNTAP_SetRoute( grp->ttifname, ipaddr4, 32, add );
+#else
+    char charip4[48];
+    hinet_ntop( AF_INET, ipaddr4, charip4, sizeof(charip4) );
+    if (add)
+        TUNTAP_AddRoute( grp->ttifname, charip4, "255.255.255.255",
+                         NULL, RTF_UP | RTF_HOST );
+    else
+        TUNTAP_DelRoute( grp->ttifname, charip4, "255.255.255.255",
+                         NULL, RTF_HOST );
+#endif
+}
+
+/* Make a guest IPv4 address the TUN's peer                          */
+static void tun_make_peer4( OSA_GRP* grp, BYTE* ipaddr4 )
+{
+    BYTE oldpeer[4];
+    int  hadpeer = grp->tunpeer4set;
+    char charip4[48];
+
+    memcpy( oldpeer, grp->tunpeer4, 4 );
+
+    hinet_ntop( AF_INET, ipaddr4, charip4, sizeof(charip4) );
+#if defined( HAVE_NET_IF_UTUN_H )
+    if (TUNTAP_SetPt2PtAddr( grp->ttifname, grp->ttipaddr, charip4 ) != 0)
+        return;
+#else
+    if (TUNTAP_SetDestAddr( grp->ttifname, charip4 ) != 0)
+        return;
+#endif
+    memcpy( grp->tunpeer4, ipaddr4, 4 );
+    grp->tunpeer4set = 1;
+
+    /* The former peer, if the guest still has it, needs a host route */
+    if (hadpeer && tun_registered4( grp, oldpeer )
+        && tun_needs_route4( grp, oldpeer ))
+        tun_route4( grp, oldpeer, 1 );
+}
+
+/* A guest IPv4 address was registered                               */
+static void tun_register4( OSA_GRP* grp, BYTE* ipaddr4 )
+{
+    if (grp->l2tap || !grp->ttipaddr || !tun_routable4( ipaddr4 )
+        || memcmp( ipaddr4, grp->confipaddr4, 4 ) == 0)
+        return;
+    if (!grp->tunpeer4set)
+        tun_make_peer4( grp, ipaddr4 );
+    else if (tun_needs_route4( grp, ipaddr4 ))
+        tun_route4( grp, ipaddr4, 1 );
+}
+
+/* A guest IPv4 address was unregistered (and is no longer in the    */
+/* table): remove its host route, or if it was the peer, let another */
+/* of the guest's addresses take its place.                          */
+static void tun_unregister4( OSA_GRP* grp, BYTE* ipaddr4 )
+{
+    int i;
+
+    if (grp->l2tap || !grp->ttipaddr || !tun_routable4( ipaddr4 ))
+        return;
+    if (!grp->tunpeer4set || memcmp( grp->tunpeer4, ipaddr4, 4 ) != 0)
+    {
+        if (tun_needs_route4( grp, ipaddr4 ))
+            tun_route4( grp, ipaddr4, 0 );
+        return;
+    }
+    grp->tunpeer4set = 0;
+    for (i = 0; i < OSA_MAXIPV4; i++)
+    {
+        if (grp->ipaddr4[i].type == IPV4_TYPE_INUSE
+            && tun_needs_route4( grp, grp->ipaddr4[i].addr ))
+        {
+            /* There's one route per destination: its own host route */
+            /* has to go before it can become the peer.              */
+            tun_route4( grp, grp->ipaddr4[i].addr, 0 );
+            tun_make_peer4( grp, grp->ipaddr4[i].addr );
+            return;
+        }
+    }
+    /* No other address: the TUN keeps the old destination, which    */
+    /* does no harm, as packets for it are no longer passed on.       */
+}
+
+/* All guest IPv4 addresses are about to be unregistered: remove     */
+/* their host routes, so that they don't linger (or clash) when the   */
+/* guest comes back while the TUN is still there.                     */
+static void tun_unregister_all4( OSA_GRP* grp )
+{
+    int i;
+
+    if (grp->l2tap || !grp->ttipaddr)
+        return;
+    for (i = 0; i < OSA_MAXIPV4; i++)
+        if (grp->ipaddr4[i].type == IPV4_TYPE_INUSE
+            && tun_needs_route4( grp, grp->ipaddr4[i].addr ))
+            tun_route4( grp, grp->ipaddr4[i].addr, 0 );
+    grp->tunpeer4set = 0;
+}
+#endif // defined( QETH_TUN_PEER4 )
+
 /*-------------------------------------------------------------------*/
 /* Register local IPv4 address                                       */
 /*-------------------------------------------------------------------*/
@@ -702,9 +866,12 @@ char charip4[48];
             WRMSG(HHC03805, "I", LCSS_DEVNUM, dev->typname, grp->ttifname,
                     charip4 );
 
-#if defined( HAVE_NET_IF_UTUN_H )
-            return TUNTAP_SetPt2PtAddr( grp->ttifname, grp->ttipaddr, charip4 );
-#endif // defined( HAVE_NET_IF_UTUN_H )                    
+#if defined( QETH_TUN_PEER4 )
+            /* The address is registered even if the TUN can't be       */
+            /* configured (the reason has already been reported), so    */
+            /* don't let that look like a full table to the caller.     */
+            tun_register4( grp, ipaddr4 );
+#endif
 
             return 0;
         }
@@ -742,6 +909,9 @@ char charip4[48];
 #endif
             grp->ipaddr4[i].type = IPV4_TYPE_NONE;
             memset(grp->ipaddr4[i].addr, 0, 4);
+#if defined( QETH_TUN_PEER4 )
+            tun_unregister4( grp, ipaddr4 );
+#endif
             hinet_ntop( AF_INET, ipaddr4, charip4, sizeof(charip4) );
             // HHC03807 "%1d:%04X %s: s: Unregister guest IP address %s"
             WRMSG(HHC03807, "I", LCSS_DEVNUM, dev->typname, grp->ttifname,
@@ -765,6 +935,9 @@ char charip4[48];
 static int unregister_all_ipv4(OSA_GRP* grp)
 {
 int i;
+#if defined( QETH_TUN_PEER4 )
+    tun_unregister_all4( grp );
+#endif
     for (i = 0; i < OSA_MAXIPV4; i++)
     {
         grp->ipaddr4[i].type = IPV4_TYPE_NONE;
@@ -773,6 +946,107 @@ int i;
     return 0;
 }
 
+
+#if defined( HERC_TUN_ROUTE6 )
+/*-------------------------------------------------------------------*/
+/* Route a guest's IPv6 addresses into the TUN or utun              */
+/*-------------------------------------------------------------------*/
+/* The host's (ipaddr6) address is assigned to the TUN or utun       */
+/* without a destination: macOS won't change a utun's IPv6           */
+/* destination once set, so a point-to-point peer couldn't follow    */
+/* the guest's addresses. Instead, if ipaddr6 has a prefix length    */
+/* below 128 the whole prefix is routed into the interface when it   */
+/* is created (Linux does that for a TUN by itself), and each guest  */
+/* global unicast address outside that prefix (a VIPA, another HOME  */
+/* address) gets a host route of its own while the guest has it.    */
+/* Link-local and multicast addresses are skipped, as they are       */
+/* reached over the link itself. Layer 3 only: not with tap.         */
+
+/* Is a guest IPv6 address one the host routes through the TUN?      */
+static int tun_routable6( const BYTE* ipaddr6 )
+{
+    static const BYTE unspecified[16] = {0};
+
+    if (ipaddr6[0] == 0xFF)                                 /* ff00::/8   */
+        return 0;
+    if (ipaddr6[0] == 0xFE && (ipaddr6[1] & 0xC0) == 0x80)  /* fe80::/10  */
+        return 0;
+    if (memcmp( ipaddr6, unspecified, 16 ) == 0)            /* ::         */
+        return 0;
+    return 1;
+}
+
+/* The ipaddr6 prefix length, 128 if none was given                   */
+static int tun_pfxlen6( OSA_GRP* grp )
+{
+    int pfxlen = grp->ttpfxlen6 ? atoi( grp->ttpfxlen6 ) : 128;
+    return (pfxlen >= 1 && pfxlen <= 128) ? pfxlen : 128;
+}
+
+/* Is a guest IPv6 address within the ipaddr6 prefix?                */
+static int tun_in_prefix6( OSA_GRP* grp, const BYTE* ipaddr6 )
+{
+    int pfxlen = tun_pfxlen6( grp );
+    int i;
+
+    if (pfxlen >= 128)
+        return 0;
+    for (i = 0; i < 16; i++)
+    {
+        int  bits = pfxlen - i*8;
+        BYTE mask = bits >= 8 ? 0xFF :
+                    bits <= 0 ? 0x00 : (BYTE)(0xFF << (8 - bits));
+        if ((ipaddr6[i] ^ grp->confipaddr6[i]) & mask)
+            return 0;
+    }
+    return 1;
+}
+
+/* Does a guest IPv6 address need a host route of its own?           */
+static int tun_needs_route6( OSA_GRP* grp, const BYTE* ipaddr6 )
+{
+    if (grp->l2tap || !grp->ttipaddr6 || !tun_routable6( ipaddr6 ))
+        return 0;
+    if (memcmp( ipaddr6, grp->confipaddr6, 16 ) == 0)
+        return 0;                       /* (the host's own address)    */
+    if (tun_in_prefix6( grp, ipaddr6 ))
+        return 0;                       /* (the prefix route covers it) */
+    return 1;
+}
+
+/* A guest IPv6 address was registered                               */
+static void tun_register6( OSA_GRP* grp, BYTE* ipaddr6, char* charip6 )
+{
+    /* Both ends of the link can't have the same address: the host  */
+    /* would keep packets for it, and the guest would drop every    */
+    /* packet from the host as having its own source address.       */
+    if (grp->ttipaddr6 && memcmp( ipaddr6, grp->confipaddr6, 16 ) == 0)
+    {
+        // "Point-to-Point net device %s: guest IPv6 address %s is the same as the host's; not used"
+        WRMSG( HHC05112, "W", grp->ttifname, charip6 );
+        return;
+    }
+    if (tun_needs_route6( grp, ipaddr6 ))
+        TUNTAP_SetRoute6( grp->ttifname, ipaddr6, 128, 1 );
+}
+
+/* A guest IPv6 address was unregistered                             */
+static void tun_unregister6( OSA_GRP* grp, BYTE* ipaddr6 )
+{
+    if (tun_needs_route6( grp, ipaddr6 ))
+        TUNTAP_SetRoute6( grp->ttifname, ipaddr6, 128, 0 );
+}
+
+/* The guest's IPv6 addresses are all unregistered at once           */
+static void tun_unregister_all6( OSA_GRP* grp )
+{
+    int i;
+
+    for (i = 0; i < OSA_MAXIPV6; i++)
+        if (grp->ipaddr6[i].type == IPV6_TYPE_INUSE)
+            tun_unregister6( grp, grp->ipaddr6[i].addr );
+}
+#endif // defined( HERC_TUN_ROUTE6 )
 
 /*-------------------------------------------------------------------*/
 /* Register local IPv6 address                                       */
@@ -805,6 +1079,9 @@ char charip6[48];
             // HHC03805 "%1d:%04X %s: s: Registered guest IP address %s"
             WRMSG(HHC03805, "I", LCSS_DEVNUM, dev->typname, grp->ttifname,
                     charip6 );
+#if defined( HERC_TUN_ROUTE6 )
+            tun_register6( grp, ipaddr6, charip6 );
+#endif
             return 0;
         }
     }
@@ -834,6 +1111,9 @@ char charip6[48];
         {
             grp->ipaddr6[i].type = IPV6_TYPE_NONE;
             memset(grp->ipaddr6[i].addr, 0, 16);
+#if defined( HERC_TUN_ROUTE6 )
+            tun_unregister6( grp, ipaddr6 );
+#endif
             hinet_ntop( AF_INET6, ipaddr6, charip6, sizeof(charip6) );
             // HHC03807 "%1d:%04X %s: %s: Unregistered guest IP address %s"
             WRMSG(HHC03807, "I", LCSS_DEVNUM, dev->typname, grp->ttifname,
@@ -857,11 +1137,15 @@ char charip6[48];
 static int unregister_all_ipv6(OSA_GRP* grp)
 {
 int i;
+#if defined( HERC_TUN_ROUTE6 )
+    tun_unregister_all6( grp );
+#endif
     for (i = 0; i < OSA_MAXIPV6; i++)
     {
         grp->ipaddr6[i].type = IPV6_TYPE_NONE;
         memset(grp->ipaddr6[i].addr, 0, 16);
     }
+    grp->ra_last = 0;           /* (a new guest gets an RA right away) */
     return 0;
 }
 
@@ -1350,11 +1634,27 @@ static int qeth_create_interface (DEVBLK *dev, OSA_GRP *grp)
        !grp->l2tap &&
                   grp->ttipaddr6)
     {
+#if defined( HAVE_NET_IF_UTUN_H )
+        /* macOS utun: the host IPv6 address gets no destination, and    */
+        /* the ipaddr6 prefix is routed into the utun right away; guest  */
+        /* addresses outside it get host routes when the guest registers */
+        /* them (see tun_register6).                                     */
+        if ((rc = TUNTAP_SetUtunIPAddr6( grp->ttifname, grp->ttipaddr6,
+                                         grp->ttpfxlen6 )) != 0)
+        {
+            MSGBUF( buf, "TUNTAP_SetUtunIPAddr6(%s) failed", grp->ttipaddr6 );
+            return QERRMSG( dev, grp, errno, "E", buf );
+        }
+        if (tun_pfxlen6( grp ) < 128)
+            TUNTAP_SetRoute6( grp->ttifname, grp->confipaddr6,
+                              tun_pfxlen6( grp ), 1 );
+#else
         if((rc = TUNTAP_SetIPAddr6(grp->ttifname, grp->ttipaddr6, grp->ttpfxlen6)) != 0)
         {
             MSGBUF( buf, "TUNTAP_SetIPAddr6(%s) failed", grp->ttipaddr6 );
             return QERRMSG( dev, grp, errno, "E", buf );
         }
+#endif // defined( HAVE_NET_IF_UTUN_H )
     }
 #endif /* defined( ENABLE_IPV6 ) */
 
@@ -1869,9 +2169,15 @@ U16 offph;
                                   VERIFY( qeth_disable_interface( dev, grp ) == 0);
 #endif
 
-#if !defined( HAVE_NET_IF_UTUN_H )
-                              rc = TUNTAP_SetDestAddr( grp->ttifname, ipaddr );                              
-#endif // defined( HAVE_NET_IF_UTUN_H )
+#if defined( QETH_TUN_PEER4 )
+                              /* register_ipv4 has configured the TUN   */
+                              /* (see tun_register4); don't mistake its */
+                              /* "already registered" (rc 1) for a      */
+                              /* failure here.                          */
+                              rc = grp->l2tap ? TUNTAP_SetDestAddr( grp->ttifname, ipaddr ) : 0;
+#else
+                              rc = TUNTAP_SetDestAddr( grp->ttifname, ipaddr );
+#endif // defined( QETH_TUN_PEER4 )
 
 #if defined( OPTION_W32_CTCI )
                               if (was_enabled)
@@ -2121,8 +2427,6 @@ U16 offph;
 
             case IPA_CMD_SETRTG:  /* 0xB6 : Set Layer-3 routing information */
                 {
-                BYTE *ipa_rtg = (BYTE*)(ipa+1);
-
                     strcat( dev->dev_data, ": IPA_CMD_SETRTG" );  /* Prepare the contentstring */
                     strcat( dev->dev_data, protoc );              /* Prepare the contentstring */
                     rsp_bhr->content = strdup( dev->dev_data );
@@ -2130,11 +2434,15 @@ U16 offph;
                     /* Display the request MPC_TH etc., maybe. */
                     DBGUPD( dev, 1, req_th, 0, FROM_GUEST, "%s: Request", dev->dev_data );
 
-                    ipa_rtg[0] = 0;
+                    /* Grant the router type asked for (0 none, 1 primary,  */
+                    /* 2 secondary, 3 multicast, ...): the response is a    */
+                    /* copy of the request, so its type byte is echoed. A   */
+                    /* reply of 0 made e.g. z/VM report itself as the       */
+                    /* SECONDARY router although PRIROUTER was configured.  */
                     STORE_HW(ipa->rc,IPA_RC_OK);
                     ipadatasize = 1;
                 }
-                /* end case IPA_CMD_DELIPM:  0xB6 */
+                /* end case IPA_CMD_SETRTG:  0xB6 */
                 break;
 
             case IPA_CMD_DELIP:  /* 0xB7  Delete Layer-3 IP unicast address */
@@ -4126,23 +4434,31 @@ static QRC write_buffered_packets( DEVBLK* dev, OSA_GRP *grp,
         {
             dev->qdio.dropcnt++; qrc = QRC_SUCCESS;         /* non-IPv4: Stage 3 */
         }
+#if defined( HAVE_NET_IF_UTUN_H ) && defined( ENABLE_IPV6 )
+        /* macOS utun: the guest's neighbor discovery and multicast  */
+        /* listener messages are for the emulated OSA, which acts as */
+        /* the guest's router (see process_l3_icmpv6_packet). The    */
+        /* host's point-to-point utun neither needs nor should see   */
+        /* them: it would e.g. answer a NS with a second NA.         */
+        else if (grp->l3 && is_ndp_or_mld( pkt, pktlen ))
+        {
+            if (grp->debugmask & DBGQETHPACKET)
+                DBGTRC( dev, "ICMPv6 type %u handled by the OSA, not sent to %s",
+                    (unsigned) locate_icmpv6( (IP6FRM*)pkt, pktlen, NULL )[0],
+                    grp->ttifname );
+            qrc = QRC_SUCCESS;
+        }
+#endif
         else
             qrc = write_packet( dev, grp, pkt, pktlen );
 
 #if defined( ENABLE_IPV6 )
 
         /* Layer 3 mode? */
-        if (grp->l3)
+        if (grp->l3 && pktlen >= (int)sizeof(IP6FRM)
+            && ((pkt[0] & 0xF0) >> 4) == 6)
         {
-            if ((iPktVer = ((pkt[0] & 0xF0) >> 4)) == 6)
-            {
-                IP6FRM* ip6;
-                BYTE    icmpv6 = 58;  /* = 0x3A */
-                ip6 = (IP6FRM*) pkt;
-
-                if (ip6->bNextHeader == icmpv6)
-                    process_l3_icmpv6_packet( dev, grp, ip6 );
-            }
+            process_l3_icmpv6_packet( dev, grp, (IP6FRM*)pkt, pktlen );
         }
 #endif /* defined( ENABLE_IPV6 ) */
 
@@ -6221,6 +6537,12 @@ U32 num;                                /* Number of bytes to move   */
                 continue;
             }
 
+#if defined( QETH_IPV6_RA )
+            /* Send an unsolicited IPv6 Router Advertisement when due */
+            if (grp->l3 && !grp->l2tap)
+                qeth_ra_timer( dev, grp );
+#endif
+
             /* Check if any new packets have arrived */
             if ((rc && grp->ttfd >= 0 && FD_ISSET( grp->ttfd, &readset )) || grp->l3r.firstbhr)
             {
@@ -7384,7 +7706,6 @@ static void InitMACAddr( DEVBLK* dev, OSA_GRP* grp )
     char szMAC[3*IFHWADDRLEN] = {0};
     int rc = 0;
 #if defined( ENABLE_IPV6 )
-    int j;
     struct in6_addr addr6;
 #endif
 
@@ -7440,20 +7761,28 @@ static void InitMACAddr( DEVBLK* dev, OSA_GRP* grp )
         }
 
 #if defined( ENABLE_IPV6 )
-        /* Create a Driver MAC address using pseudo-random numbers */
-        for (j = 0; j < 6; j++)
-            iMAC[j] = (int)((rand()/(RAND_MAX+1.0))*256);
+        /* Create a Driver MAC address from the guest's MAC address, */
+        /* so that the Driver Link Local address (the guest's IPv6   */
+        /* router) is the same every time for the same MAC address,  */
+        /* i.e. when the hwaddr option is specified. It must differ  */
+        /* from the guest's MAC: flip the low bit of the last byte.  */
+        memcpy( iMAC, grp->iMAC, IFHWADDRLEN );
+        iMAC[5] ^= 0x01;
         iMAC[0] &= 0xFE;  /* Clear multicast bit. */
         iMAC[0] |= 0x02;  /* Set local assignment bit. */
         memcpy( grp->iaDriveMACAddr, iMAC, IFHWADDRLEN );
         MSGBUF( grp->szDriveMACAddr,
                   "%02x:%02x:%02x:%02x:%02x:%02x",
                   iMAC[0], iMAC[1], iMAC[2], iMAC[3], iMAC[4], iMAC[5] );
-        /* Create a Driver Link Local address from the Driver MAC address */
+        /* Create a Driver Link Local address from the Driver MAC     */
+        /* address: its modified EUI-64 interface identifier (RFC     */
+        /* 4291), i.e. with the universal/local bit inverted, as the  */
+        /* guest builds its own from the guest MAC address.           */
         addr6.s6_addr[0] = 0xFE;
         addr6.s6_addr[1] = 0x80;
         memset( &addr6.s6_addr[2], 0, 6 );
         memcpy( &addr6.s6_addr[8], &iMAC[0], 3 );
+        addr6.s6_addr[8] ^= 0x02;   /* Invert the universal/local bit */
         addr6.s6_addr[11] = 0xFF;
         addr6.s6_addr[12] = 0xFE;
         memcpy( &addr6.s6_addr[13], &iMAC[3], 3 );
@@ -7589,111 +7918,391 @@ static void makepfxmask6( char* ttpfxlen6, BYTE* pfxmask6 )
 
 #if defined( ENABLE_IPV6 )
 /*-------------------------------------------------------------------*/
-/* Process layer 3 ICMPv6 packet                                     */
-/* Note: the ICMPv6 data follows the IPv6 header.                    */
+/* IPv6 Neighbor Discovery (RFC 4861) on behalf of the guest         */
 /*-------------------------------------------------------------------*/
-static void process_l3_icmpv6_packet(DEVBLK* dev, OSA_GRP* grp, IP6FRM* ip6)
+/* A layer 3 OSA performs neighbor discovery for its guest, so the   */
+/* emulated OSA answers the guest's NDP messages itself:             */
+/*                                                                   */
+/*  - Neighbor Solicitation (NS): answered with a Neighbor           */
+/*    Advertisement (NA) carrying the 'drive' MAC address, both for  */
+/*    address resolution (multicast NS) and for reachability checks  */
+/*    (unicast NS). DAD probes are not answered, so the guest's DAD  */
+/*    succeeds, unless the address is the host's own or the OSA's    */
+/*    router address, which are defended.                            */
+/*                                                                   */
+/*  - Router Solicitation (RS), TUN/utun only (not Windows, not a    */
+/*    layer 3 guest on a TAP): answered with a Router Advertisement  */
+/*    (RA), which is also sent periodically (see qeth_ra_timer). The */
+/*    OSA's 'drive' link-local address is the guest's default        */
+/*    router, and the ipaddr6 prefix is the on-link prefix (and      */
+/*    autoconfiguration prefix when it's a /64).                     */
+/*-------------------------------------------------------------------*/
+
+#define ICMP6_MLD_QUERY     130     /* Multicast Listener Query      */
+#define ICMP6_MLD_REPORT    131     /* MLDv1 Report                  */
+#define ICMP6_MLD_DONE      132     /* MLDv1 Done                    */
+#define ICMP6_ND_RS         133     /* Router Solicitation           */
+#define ICMP6_ND_RA         134     /* Router Advertisement          */
+#define ICMP6_ND_NS         135     /* Neighbor Solicitation         */
+#define ICMP6_ND_NA         136     /* Neighbor Advertisement        */
+#define ICMP6_ND_REDIRECT   137     /* Redirect                      */
+#define ICMP6_MLD2_REPORT   143     /* MLDv2 Report                  */
+
+#define NA_FLAG_ROUTER      0x80    /* NA: sender is a router        */
+#define NA_FLAG_SOLICITED   0x40    /* NA: answer to a NS            */
+#define NA_FLAG_OVERRIDE    0x20    /* NA: override cached address   */
+
+#define QETH_RA_INTERVAL    200     /* Unsolicited RA interval (secs)*/
+#define QETH_RA_LIFETIME    1800    /* Router lifetime (secs)        */
+#define QETH_PFX_VALID      2592000 /* Prefix valid lifetime: 30 days*/
+#define QETH_PFX_PREFERRED  604800  /* Prefix preferred life: 7 days */
+
+static const BYTE ip6_unspecified[16] = {0};
+static const BYTE ip6_allnodes[16] =
+    { 0xFF,0x02,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0x01 };
+
+/*-------------------------------------------------------------------*/
+/* Locate the ICMPv6 message in an IPv6 packet                       */
+/*-------------------------------------------------------------------*/
+/* Returns a pointer to the ICMPv6 header, and its length in         */
+/* *icmplen (if not NULL), or NULL if the packet doesn't carry an    */
+/* ICMPv6 message. A Hop-by-Hop Options header (as MLD messages      */
+/* have) is skipped.                                                 */
+static BYTE* locate_icmpv6( IP6FRM* ip6, int pktlen, int* icmplen )
 {
-    BYTE*      icmp;                // ICMPv6 header
-    OSA_BHR*   bhrre;               // Response buffer header
-    IP6FRM*    ip6re;               // Response IPv6 header
-    BYTE*      icmpre;              // Response ICMPv6 data
-    U32        ip6re_packet_size;   // Response IPv6 packet size
-    U16        ip6re_header_size;   // Response IPv6 header size
-    U16        ip6re_payload_size;  // Response ICMPv6 data size
-    char       unspecified[16];
-    char       solicitednode[16];
-    OSA_PIME   pime;
+    BYTE*  p;
+    BYTE   next;
+    int    len;
+    U16    paylen;
 
-    // Initialize variables
-    memset( unspecified, 0, 16 );
-    memset( solicitednode, 0, 16 );
-    solicitednode[0] = 0xFF;
-    solicitednode[1] = 0x02;
-    solicitednode[11] = 0x01;
-    solicitednode[12] = 0xFF;
+    if (pktlen < (int)sizeof(IP6FRM))
+        return NULL;
 
-    // Point to the ICMPv6 header
-    icmp = (BYTE*)ip6->bPayload;
+    FETCH_HW( paylen, ip6->bPayloadLength );
+    len = paylen;
+    if (len > pktlen - (int)sizeof(IP6FRM))
+        return NULL;                        /* truncated packet */
 
-    // Process Neighbor Solicitation
-    if (icmp[0] == 0x87)    /* 0x87 = 135 */
-    {                       /* Start of Neighbor Solicitation */
+    p    = ip6->bPayload;
+    next = ip6->bNextHeader;
 
-      // Check for a Neighbor Solicitation message sent by the guest
-      // to verify that no other node is using the guests IP address.
-      // The source address is unspecified, and the destination address
-      // is the Solicited Node address, i.e. FF02::1:FFxx:xxxx.
+    if (next == 0)                          /* Hop-by-Hop Options */
+    {
+        int hbhlen;
+        if (len < 8)
+            return NULL;
+        hbhlen = (p[1] + 1) * 8;
+        if (len < hbhlen)
+            return NULL;
+        next = p[0];
+        p   += hbhlen;
+        len -= hbhlen;
+    }
 
-//    if (memcmp( &ip6->bSrcAddr[0], &unspecified, 16 ) == 0 &&
-//        memcmp( &ip6->bDstAddr[0], &solicitednode, 13 ) == 0 &&
-//        memcmp( &ip6->bDstAddr[13], &icmp[8+13], 3 ) == 0)
-//    {
-//      return;
-//    }
+    if (next != 58 || len < 4)              /* 58 = ICMPv6 */
+        return NULL;
 
-      // Check for a Neighbor Solicitation message sent by the guest
-      // to resolve the specified IP address. The source address
-      // is the guests IP address, and the destination address is
-      // the Solicited Node address, i.e. FF02::1:FFxx:xxxx.
+    if (icmplen)
+        *icmplen = len;
+    return p;
+}
 
-      if (memcmp( &ip6->bSrcAddr[0], &unspecified, 16 ) != 0 &&
-          memcmp( &ip6->bDstAddr[0], &solicitednode, 13 ) == 0 &&
-          memcmp( &ip6->bDstAddr[13], &icmp[8+13], 3 ) == 0)
-      {
-        // Prepare various sizes
-        ip6re_header_size = sizeof(IP6FRM);
-        ip6re_payload_size = 32;
-        ip6re_packet_size = ip6re_header_size + ip6re_payload_size;
+/*-------------------------------------------------------------------*/
+/* Verify the checksum of an ICMPv6 message from the guest           */
+/*-------------------------------------------------------------------*/
+static int icmpv6_checksum_ok( IP6FRM* ip6, BYTE* icmp, int icmplen )
+{
+    BYTE  saved[2];
+    BYTE  computed[2];
 
-        // Allocate a buffer in which the ICMPv6 Neighbor Advertisement message
-        // will be built. Note: the message will be 72 bytes.
-        // The source address is the target address, the destination
-        // address is the Link-Local Scope All Nodes multicast address,
-        // i.e. FF02:0:0:0:0:0:0:1.
+    /* calculate_icmpv6_checksum needs an even length (or a zero   */
+    /* pad byte), and every NDP message is a multiple of 8 bytes.  */
+    if (icmplen & 1)
+        return 0;
 
-        bhrre = alloc_buffer( dev, (ip6re_packet_size + 10) );
-        if (!bhrre) return;
-        bhrre->datalen = ip6re_packet_size;
-        ip6re = (IP6FRM*)((BYTE*)bhrre + SizeBHR);
-        icmpre = (BYTE*)ip6re->bPayload;
+    memcpy( saved, icmp+2, 2 );
+    calculate_icmpv6_checksum( ip6, icmp, icmplen );
+    memcpy( computed, icmp+2, 2 );
+    memcpy( icmp+2, saved, 2 );             /* leave packet as it was */
+    return memcmp( saved, computed, 2 ) == 0;
+}
 
-        // Prepare response IPv6 header
-        ip6re->bVersTCFlow[0] = 0x60;
-        STORE_HW( ip6re->bPayloadLength, ip6re_payload_size );
-        ip6re->bNextHeader = 0x3A;
-        ip6re->bHopLimit = 0xFF;
-        memcpy( ip6re->bSrcAddr, &icmp[8], 16 );
-        memcpy( ip6re->bDstAddr, ip6->bSrcAddr, 16 );
+/*-------------------------------------------------------------------*/
+/* Is the address one of the guest's registered IPv6 addresses?      */
+/*-------------------------------------------------------------------*/
+static int is_guest_ipv6( OSA_GRP* grp, BYTE* addr )
+{
+    int i;
+    for (i = 0; i < OSA_MAXIPV6; i++)
+        if (grp->ipaddr6[i].type == IPV6_TYPE_INUSE &&
+            memcmp( grp->ipaddr6[i].addr, addr, 16 ) == 0)
+            return 1;
+    return 0;
+}
 
-        // Prepare response ICMPv6 data
-        icmpre[0] = 0x88;                    /* Neighbor Advertisement  0x88 = 136 */
-        icmpre[4] = 0x60;                    /* Solicited & Override flags */
-        memcpy( &icmpre[8], &icmp[8], 16 );  /* Target IP address */
-        icmpre[24] = 0x02;                   /* Target link local option */
-        icmpre[25] = 0x01;                   /* Length of option in 8-byte units */
-        memcpy( &icmpre[26], grp->iaDriveMACAddr, IFHWADDRLEN );
+/*-------------------------------------------------------------------*/
+/* Queue an ICMPv6 message built by the OSA for the guest            */
+/*-------------------------------------------------------------------*/
+/* Builds the IPv6 header, computes the ICMPv6 checksum, and adds    */
+/* the packet to the layer 3 response chain.                         */
+static void queue_icmpv6_to_guest( DEVBLK* dev, OSA_GRP* grp,
+                                   const BYTE* src, const BYTE* dst,
+                                   const BYTE* icmp, int icmplen )
+{
+    OSA_BHR*  bhr;
+    IP6FRM*   ip6;
+    OSA_PIME  pime;
+    int       pktlen = (int)sizeof(IP6FRM) + icmplen;
 
-        // Calculate and set the ICMPv6 checksum
-        calculate_icmpv6_checksum( ip6re, icmpre, (int)ip6re_payload_size );
+    /* (+8: calculate_icmpv6_checksum may read one byte beyond) */
+    if (!(bhr = alloc_buffer( dev, pktlen + 8 )))
+        return;
+    bhr->datalen = pktlen;
+    ip6 = (IP6FRM*)((BYTE*)bhr + SizeBHR);
 
-        // Add response buffer to chain.
-        add_buffer_to_chain( &grp->l3r, bhrre );
+    ip6->bVersTCFlow[0] = 0x60;
+    STORE_HW( ip6->bPayloadLength, (U16)icmplen );
+    ip6->bNextHeader = 58;                  /* ICMPv6 */
+    ip6->bHopLimit   = 255;                 /* required for NDP */
+    memcpy( ip6->bSrcAddr, src, 16 );
+    memcpy( ip6->bDstAddr, dst, 16 );
+    memcpy( ip6->bPayload, icmp, icmplen );
+    calculate_icmpv6_checksum( ip6, ip6->bPayload, icmplen );
 
-        // Send signal to ACTIVATE QUEUES device thread
+    add_buffer_to_chain( &grp->l3r, bhr );
+
+    /* Wake up the ACTIVATE QUEUES loop to pass it on to the guest */
+    memset( &pime, 0, sizeof(OSA_PIME) );
+    pime.length = 2;
+    pime.signal = QDSIG_WAKEUP;
+    VERIFY( qeth_write_pipe( grp->ppfd[1], &pime ) == 2 );
+}
+
+/*-------------------------------------------------------------------*/
+/* Send a Neighbor Advertisement for 'target' to the guest           */
+/*-------------------------------------------------------------------*/
+static void send_na( DEVBLK* dev, OSA_GRP* grp, const BYTE* target,
+                     const BYTE* dst, BYTE flags )
+{
+    BYTE  na[32];
+
+    memset( na, 0, sizeof(na) );
+    na[0] = ICMP6_ND_NA;
+    na[4] = flags;
+    memcpy( &na[8], target, 16 );           /* Target address        */
+    na[24] = 2;                             /* Target link-layer     */
+    na[25] = 1;                             /* address option, 8 B   */
+    memcpy( &na[26], grp->iaDriveMACAddr, IFHWADDRLEN );
+
+    /* The advertisement comes from the target address itself */
+    queue_icmpv6_to_guest( dev, grp, target, dst, na, (int)sizeof(na) );
+}
+
+/*-------------------------------------------------------------------*/
+/* Handle a Neighbor Solicitation from the guest                     */
+/*-------------------------------------------------------------------*/
+static void handle_ns( DEVBLK* dev, OSA_GRP* grp, IP6FRM* ip6,
+                       BYTE* icmp, int icmplen )
+{
+    BYTE*  target = &icmp[8];
+    BYTE   solnode[16] =                    /* ff02::1:ffxx:xxxx    */
+        { 0xFF,0x02,0,0, 0,0,0,0, 0,0,0,0x01, 0xFF,0,0,0 };
+
+    if (icmplen < 24 || target[0] == 0xFF)  /* (multicast target)    */
+        return;
+    memcpy( &solnode[13], &target[13], 3 );
+
+    /* Duplicate Address Detection: the guest is probing an address  */
+    /* it wants to use. Stay silent, so it gets it, unless the host  */
+    /* (ipaddr6) or the OSA's router (drive) address is in use for   */
+    /* it: defend those with an unsolicited NA to all nodes.         */
+    if (memcmp( ip6->bSrcAddr, ip6_unspecified, 16 ) == 0)
+    {
+        if ((grp->ttipaddr6 &&
+             memcmp( target, grp->confipaddr6, 16 ) == 0) ||
+            memcmp( target, &grp->iaDriveLLAddr6, 16 ) == 0)
         {
-            memset(&pime, 0, sizeof(OSA_PIME));
-            pime.length = 2;
-            pime.signal = QDSIG_WAKEUP;
-            VERIFY( qeth_write_pipe( grp->ppfd[1], &pime ) == 2);
+            send_na( dev, grp, target, ip6_allnodes,
+                     NA_FLAG_ROUTER | NA_FLAG_OVERRIDE );
         }
         return;
-      }
+    }
 
-    } /* End of Neighbor Solicitation */
+    /* Only address resolution (to the target's solicited-node       */
+    /* multicast address) and reachability confirmation (unicast to  */
+    /* the target itself) are answered.                              */
+    if (memcmp( ip6->bDstAddr, solnode, 16 ) != 0 &&
+        memcmp( ip6->bDstAddr, target, 16 ) != 0)
+        return;
 
-    // Hmm... an ICMPv6 message sent by the guest
-    // that we don't handle.
+    /* The guest's own addresses are its own business */
+    if (is_guest_ipv6( grp, target ))
+        return;
+
+    /* Everything else on the link is reached through the OSA, which */
+    /* forwards it to the host: answer as a router.                  */
+    send_na( dev, grp, target, ip6->bSrcAddr,
+             NA_FLAG_ROUTER | NA_FLAG_SOLICITED | NA_FLAG_OVERRIDE );
+}
+
+#if defined( QETH_IPV6_RA )
+/*-------------------------------------------------------------------*/
+/* Send a Router Advertisement to the guest                          */
+/*-------------------------------------------------------------------*/
+/* The OSA's 'drive' link-local address advertises itself as the     */
+/* default router, with the interface MTU and, if ipaddr6 has a      */
+/* prefix length below 128, that prefix as on-link prefix; a /64     */
+/* prefix may also be used for stateless address autoconfiguration. */
+/* Nothing is sent if ipaddr6 isn't set: the host has no IPv6        */
+/* address to route through then. Nor for a layer 3 guest on a TAP,  */
+/* which passes no IPv6 traffic.                                     */
+static void send_ra( DEVBLK* dev, OSA_GRP* grp, const BYTE* dst )
+{
+    BYTE  ra[64];
+    int   len = 16;
+    int   pfxlen;
+
+    if (!grp->ttipaddr6 || grp->l2tap)
+        return;
+    pfxlen = grp->ttpfxlen6 ? atoi( grp->ttpfxlen6 ) : 128;
+
+    memset( ra, 0, sizeof(ra) );
+    ra[0] = ICMP6_ND_RA;
+    ra[4] = 64;                             /* Cur Hop Limit         */
+    ra[5] = 0;                              /* M=0, O=0: no DHCPv6   */
+    STORE_HW( &ra[6], QETH_RA_LIFETIME );   /* Router Lifetime       */
+                                            /* Reachable/Retrans: 0  */
+    /* Source link-layer address option */
+    ra[len+0] = 1;
+    ra[len+1] = 1;
+    memcpy( &ra[len+2], grp->iaDriveMACAddr, IFHWADDRLEN );
+    len += 8;
+
+    /* MTU option */
+    if (grp->uMTU >= 1280)
+    {
+        ra[len+0] = 5;
+        ra[len+1] = 1;
+        STORE_FW( &ra[len+4], (U32)grp->uMTU );
+        len += 8;
+    }
+
+    /* Prefix Information option */
+    if (pfxlen > 0 && pfxlen < 128)
+    {
+        int i;
+        ra[len+0] = 3;
+        ra[len+1] = 4;
+        ra[len+2] = (BYTE)pfxlen;
+        ra[len+3] = 0x80                    /* L: on-link            */
+                  | (pfxlen == 64 ? 0x40 : 0); /* A: autoconfigure   */
+        STORE_FW( &ra[len+4], QETH_PFX_VALID );
+        STORE_FW( &ra[len+8], QETH_PFX_PREFERRED );
+        for (i = 0; i < 16; i++)            /* the prefix bits only  */
+        {
+            int bits = pfxlen - i*8;
+            BYTE mask = bits >= 8 ? 0xFF :
+                        bits <= 0 ? 0x00 : (BYTE)(0xFF << (8 - bits));
+            ra[len+16+i] = grp->confipaddr6[i] & mask;
+        }
+        len += 32;
+    }
+
+    queue_icmpv6_to_guest( dev, grp, (BYTE*)&grp->iaDriveLLAddr6,
+                           dst, ra, len );
+}
+
+/*-------------------------------------------------------------------*/
+/* Send unsolicited Router Advertisements                            */
+/*-------------------------------------------------------------------*/
+/* Called from the ACTIVATE QUEUES loop. The first RA goes out as    */
+/* soon as the guest has registered an IPv6 address (i.e. its IPv6   */
+/* is up), then one every QETH_RA_INTERVAL seconds.                  */
+static void qeth_ra_timer( DEVBLK* dev, OSA_GRP* grp )
+{
+    time_t now;
+    int    i;
+
+    if (!grp->ttipaddr6)
+        return;
+
+    now = time( NULL );
+    if (grp->ra_last && now - grp->ra_last < QETH_RA_INTERVAL)
+        return;
+
+    for (i = 0; i < OSA_MAXIPV6; i++)
+        if (grp->ipaddr6[i].type == IPV6_TYPE_INUSE)
+            break;
+    if (i >= OSA_MAXIPV6)
+        return;                             /* guest IPv6 not up yet */
+
+    grp->ra_last = now;
+    send_ra( dev, grp, ip6_allnodes );
+}
+#endif // defined( QETH_IPV6_RA )
+
+#if defined( HAVE_NET_IF_UTUN_H )
+/*-------------------------------------------------------------------*/
+/* Is the packet a guest NDP or MLD message (for the OSA only)?      */
+/*-------------------------------------------------------------------*/
+static int is_ndp_or_mld( BYTE* pkt, int pktlen )
+{
+    BYTE* icmp;
+
+    if (pktlen < (int)sizeof(IP6FRM) || (pkt[0] & 0xF0) != 0x60)
+        return 0;
+    if (!(icmp = locate_icmpv6( (IP6FRM*)pkt, pktlen, NULL )))
+        return 0;
+
+    switch (icmp[0])
+    {
+    case ICMP6_MLD_QUERY:   case ICMP6_MLD_REPORT:  case ICMP6_MLD_DONE:
+    case ICMP6_ND_RS:       case ICMP6_ND_RA:       case ICMP6_ND_NS:
+    case ICMP6_ND_NA:       case ICMP6_ND_REDIRECT: case ICMP6_MLD2_REPORT:
+        return 1;
+    }
+    return 0;
+}
+#endif // defined( HAVE_NET_IF_UTUN_H )
+
+/*-------------------------------------------------------------------*/
+/* Process layer 3 ICMPv6 packet from the guest                      */
+/*-------------------------------------------------------------------*/
+static void process_l3_icmpv6_packet( DEVBLK* dev, OSA_GRP* grp,
+                                      IP6FRM* ip6, int pktlen )
+{
+    BYTE*  icmp;
+    int    icmplen;
+
+    if (!(icmp = locate_icmpv6( ip6, pktlen, &icmplen )))
+        return;
+
+    switch (icmp[0])
+    {
+    case ICMP6_ND_NS:
+    case ICMP6_ND_RS:
+        /* RFC 4861 validity checks */
+        if (ip6->bHopLimit != 255 || icmp[1] != 0 ||
+            !icmpv6_checksum_ok( ip6, icmp, icmplen ))
+        {
+            if (grp->debugmask & DBGQETHDROP)
+                DBGTRC( dev, "Invalid ICMPv6 type %u ignored", (unsigned)icmp[0] );
+            return;
+        }
+        if (icmp[0] == ICMP6_ND_NS)
+            handle_ns( dev, grp, ip6, icmp, icmplen );
+#if defined( QETH_IPV6_RA )
+        else if (icmplen >= 8)
+            send_ra( dev, grp,
+                     memcmp( ip6->bSrcAddr, ip6_unspecified, 16 ) == 0
+                     ? ip6_allnodes : ip6->bSrcAddr );
+#endif
+        break;
+
+    default:
+        /* MLD, echo, errors, ...: nothing for the OSA to do */
+        break;
+    }
 }
 #endif /* defined( ENABLE_IPV6 ) */
 

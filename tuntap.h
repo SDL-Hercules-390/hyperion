@@ -104,7 +104,23 @@ extern int      TUNTAP_SetDestAddr      ( char*   pszNetDevName,
 extern int      TUNTAP_SetPt2PtAddr     ( char*   pszNetDevName,
                                           char*   pszIPAddr,
                                           char*   pszDestAddr );
+extern int      TUNTAP_SetRoute         ( char*   pszNetDevName,
+                                          BYTE*   pAddr4,
+                                          int     iPfxLen,
+                                          int     bAdd );
+#if defined( ENABLE_IPV6 )
+extern int      TUNTAP_SetUtunIPAddr6   ( char*   pszNetDevName,
+                                          char*   pszIPAddr6,
+                                          char*   pszPrefixSize6 );
+#endif
 #endif // defined( HAVE_NET_IF_UTUN_H )
+
+#if defined( HERC_TUN_ROUTE6 )
+extern int      TUNTAP_SetRoute6        ( char*   pszNetDevName,
+                                          BYTE*   pAddr6,
+                                          int     iPfxLen,
+                                          int     bAdd );
+#endif
 
 #ifdef OPTION_TUNTAP_SETNETMASK
 extern int      TUNTAP_SetNetMask       ( char*   pszNetDevName,

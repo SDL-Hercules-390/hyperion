@@ -67,6 +67,95 @@
 #endif /* defined(ENABLE_IPV6) */
 
 //---------------------------------------------------------------------
+// The Darwin 'in6_aliasreq' IPv6 address request structure (utun)
+//---------------------------------------------------------------------
+/*
+  macOS configures IPv6 addresses with SIOCAIFADDR_IN6 and a struct
+  in6_aliasreq. Both are defined in <netinet6/in6_var.h>, but that
+  header can't be included here: it also defines a struct in6_ifreq
+  that conflicts with the Linux-layout in6_ifreq defined above. So
+  hifr_in6_aliasreq mirrors Darwin's struct field for field, and
+  HERC_SIOCAIFADDR_IN6 is built from it exactly as Darwin builds
+  SIOCAIFADDR_IN6: _IOW('i', 26, struct in6_aliasreq).
+*/
+#if defined( HAVE_NET_IF_UTUN_H ) && defined( ENABLE_IPV6 )
+
+  struct hifr_in6_addrlifetime
+  {
+    time_t     ia6t_expire;       // (valid lifetime expiration time)
+    time_t     ia6t_preferred;    // (preferred lifetime expiration)
+    u_int32_t  ia6t_vltime;       // (valid lifetime)
+    u_int32_t  ia6t_pltime;       // (preferred lifetime)
+  };
+
+  struct hifr_in6_aliasreq
+  {
+    char                 ifra_name[IFNAMSIZ];
+    struct sockaddr_in6  ifra_addr;
+    struct sockaddr_in6  ifra_dstaddr;
+    struct sockaddr_in6  ifra_prefixmask;
+    int                  ifra_flags;
+    struct hifr_in6_addrlifetime  ifra_lifetime;
+  };
+
+  #define HERC_SIOCAIFADDR_IN6        _IOW( 'i', 26, struct hifr_in6_aliasreq )
+  #define HERC_ND6_INFINITE_LIFETIME  0xFFFFFFFF
+
+#endif // defined( HAVE_NET_IF_UTUN_H ) && defined( ENABLE_IPV6 )
+
+//---------------------------------------------------------------------
+// An IPv6 route through a TUN (Linux) or utun (macOS) interface
+//---------------------------------------------------------------------
+/*
+  An IPv6 route through the TUN or utun interface itself, for a prefix
+  or (with a /128) a single host, as 'ip -6 route add <dst>/N dev tunX'
+  or 'route -n add -inet6 -prefixlen N <dst> -interface utunX' would
+  add it. hercifc turns the request into a SIOCADDRT/SIOCDELRT ioctl
+  with a struct in6_rtmsg on Linux, and into a routing socket message
+  on macOS: HERC_RTADD6 and HERC_RTDEL6 are request codes between
+  Hercules and hercifc only, never ioctls.
+*/
+#if defined( ENABLE_IPV6 ) &&                                       \
+    (defined( HAVE_NET_IF_UTUN_H ) ||                               \
+     (defined( __linux__ ) && defined( OPTION_TUNTAP_DELADD_ROUTES )))
+  #define HERC_TUN_ROUTE6
+#endif
+
+#if defined( HERC_TUN_ROUTE6 )
+
+  struct hifr_rt6req
+  {
+    char             ifname[IFNAMSIZ];  // (the TUN or utun interface)
+    struct in6_addr  dst;               // (prefix or host address)
+    int              pfxlen;            // (prefix length, 128 = host)
+  };
+
+  #define HERC_RTADD6                 _IOW( 'H', 61, struct hifr_rt6req )
+  #define HERC_RTDEL6                 _IOW( 'H', 62, struct hifr_rt6req )
+
+#endif // defined( HERC_TUN_ROUTE6 )
+
+#if defined( HAVE_NET_IF_UTUN_H )
+
+  /*
+    The same for IPv4: a route through the utun interface itself, as
+    'route -n add -net <dst>/<pfxlen> -interface utunX' would add it
+    (a /32 is a host route). HERC_RTADD4 and HERC_RTDEL4 are request
+    codes between Hercules and hercifc only, never ioctls.
+  */
+  struct hifr_rt4req
+  {
+    char             ifname[IFNAMSIZ];  // (the utun interface)
+    struct in_addr   dst;               // (network or host address)
+    int              pfxlen;            // (prefix length, 32 = host)
+  };
+
+  #define HERC_RTADD4                 _IOW( 'H', 63, struct hifr_rt4req )
+  #define HERC_RTDEL4                 _IOW( 'H', 64, struct hifr_rt4req )
+
+#endif // defined( HAVE_NET_IF_UTUN_H )
+
+//---------------------------------------------------------------------
 //          The INTERNAL Hercules 'hifr' structure
 //---------------------------------------------------------------------
 /*
@@ -111,7 +200,18 @@ struct hifr
 #if defined( HAVE_NET_IF_UTUN_H )
     /* Darwin IPv4 aliasing (utun) */
     struct ifaliasreq ifaliasreq;
+    /* Darwin IPv4 route through the utun */
+    struct hifr_rt4req rt4req;
+#if defined( ENABLE_IPV6 )
+    /* Darwin IPv6 address (utun) */
+    struct hifr_in6_aliasreq in6_aliasreq;
+#endif
 #endif // defined( HAVE_NET_IF_UTUN_H )
+
+#if defined( HERC_TUN_ROUTE6 )
+    /* IPv6 route through the TUN (Linux) or utun (macOS) */
+    struct hifr_rt6req rt6req;
+#endif
 
 #if defined(__FreeBSD__)
     /* FreeBSD IPv4 aliasing */
@@ -131,6 +231,9 @@ typedef struct hifr hifr;
 #define HIFR_AF_INET6_IFR6         AF_INET6     /* IPv6 */
 #define HIFR_AF_INET4_ALIAS_DARWIN 4            /* macOS ifaliasreq */
 #define HIFR_AF_INET4_ALIAS_FREEBSD 5           /* FreeBSD in_aliasreq */
+#define HIFR_AF_INET6_ALIAS_DARWIN 6            /* macOS in6_aliasreq */
+#define HIFR_AF_INET6_ROUTE        7            /* hifr_rt6req        */
+#define HIFR_AF_INET4_ROUTE_DARWIN 8            /* macOS hifr_rt4req  */
 
 /*-------------------------------------------------------------------*/
 /*  Convenience macros (unchanged except where noted)                */
