@@ -122,6 +122,13 @@ extern int      TUNTAP_SetRoute6        ( char*   pszNetDevName,
                                           int     bAdd );
 #endif
 
+#if defined( HERC_TUN_PROXY )
+extern int      TUNTAP_SetProxy         ( char*   pszLanIfName,
+                                          int     iFamily,
+                                          BYTE*   pAddr,
+                                          int     bAdd );
+#endif
+
 #ifdef OPTION_TUNTAP_SETNETMASK
 extern int      TUNTAP_SetNetMask       ( char*   pszNetDevName,
                                           char*   pszNetMask );
