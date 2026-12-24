@@ -1920,6 +1920,7 @@ char           *orient[] = {"none", "index", "count", "key", "data", "eot"};
         )
             break;
 
+        /*  ((( Something to do with LR/LRE Read Count Suffix?? )))  */
         if (1
             && IS_CCW_MTRACK( code )
             && (dev->ckdlaux & CKDLAUX_RDCNTSUF)
@@ -1935,18 +1936,13 @@ char           *orient[] = {"none", "index", "count", "key", "data", "eot"};
         {
             memcpy( rechdr, dev->ckdfcwrk, CKD_RECHDR_SIZE );
 
-            dev->ckdcurrec = rechdr->rec;
-            dev->ckdcurkl  = rechdr->klen;
-            dev->ckdcurdl  = (rechdr->dlen[0] << 8) + rechdr->dlen[1];
-            dev->ckdrem    = 0;
+            cyl  = fetch_hw( rechdr->cyl );
+            head = fetch_hw( rechdr->head );
 
-            if (dev->ckdcyls < 32768)
-                dev->ckdtrkof = (rechdr->cyl[0] == 0xFF) ? 0 : rechdr->cyl[0] >> 7;
-            else
-                dev->ckdtrkof = 0;
+            if ((rc = ckd_seek( dev, cyl, head, NULL, unitstat )) < 0)
+                return -1;
 
-            dev->ckdfcoun = 0;
-            break;
+            continue;
         }
 
         /* End of track found, so terminate with no record found
