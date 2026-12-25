@@ -631,6 +631,7 @@
 #define IOBUF_ALIGN         4096          /* Must be a power of 2    */
 #define IOBUF_HDRSIZE       IOBUF_ALIGN   /* Multiple of IOBUF_ALIGN */
 #define IOBUF_MINSIZE       65536         /* Multiple of IOBUF_ALIGN */
+#define IOBUF_CLEAR         4096          /* Zeros kept behind data   */
 #define IOBUF_INCREASE      1048576       /* Multiple of IOBUF_ALIGN */
 
 /*-------------------------------------------------------------------*/

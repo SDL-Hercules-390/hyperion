@@ -5462,12 +5462,14 @@ execute_halt:
               (IS_CCW_WRITE(dev->code)  ||
                IS_CCW_CONTROL(dev->code)))))
         {
-            /* Clear prefetch sequence table and I/O buffer if first
-               entry */
+            /* Clear prefetch sequence table and start of I/O buffer if
+               first entry. The rest of the buffer is cleared as far
+               as the CCWs need it: clearing all 64K for every write or
+               control CCW, e.g. each seek, took longer than the I/O */
             if (!prefetch.seq)
             {
-                clear_io_buffer(iobuf->data, iobuf->size);
-                clear_io_buffer(&prefetch, sizeof(prefetch));
+                memset( iobuf->data, 0, IOBUF_CLEAR );
+                memset( &prefetch, 0, sizeof( prefetch ));
                 ps = 0;
                 prefetch.seq = 1;
                 prefetch.prevcode = dev->prevcode;
@@ -5533,6 +5535,12 @@ prefetch:
                 /* If no errors, prefetch data to I/O buffer */
                 if (!prefetch.chanstat[ps])
                 {
+                    /* Nothing old behind the data or in place of data
+                       that cannot be fetched */
+                    memset( iobuf->data + bufpos, 0,
+                            MIN( (size_t) count + IOBUF_CLEAR,
+                                 (size_t) iobuf->size - bufpos ));
+
                     ARCH_DEP(copy_iobuf) ( &did_ccw_trace, dev, ccw, dev->code, flags, addr,
                                           count, ccwkey,
                                           idawfmt, idapmask,
