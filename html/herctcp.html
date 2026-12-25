@@ -513,7 +513,9 @@ The guest's link is a network of its own, routed by the host: give it a
 prefix of its own, preferably a <code>/64</code>, and not the prefix of
 the host's LAN.  (The LAN's hosts and router would look for the guest's
 addresses on the LAN itself, where nobody answers for them: macOS cannot
-proxy neighbor discovery for an address that is routed into a utun.)
+proxy neighbor discovery for an address that is routed into a utun.
+On Linux the guest can use addresses from the LAN's own prefix instead,
+see <a href="#ipv6lan">The guest in the host's LAN</a>.)
 In the examples below <code>2001:db8:0:1::/64</code> is the host's LAN
 and <code>2001:db8:0:6::/64</code> the guest's link; with a prefix
 delegated by an internet provider (e.g. a <code>/56</code> or
@@ -581,6 +583,111 @@ $ netstat -rn -f inet6 | grep 2001:db8:0:6
 $ ip -6 route | grep 2001:db8:0:6                   (Linux)
 2001:db8:0:6::/64 dev tun2 proto kernel metric 256 pref medium
 </pre>
+
+<h3><a name="ipv6lan">The guest in the host's LAN</a></h3>
+<p>
+The guest's addresses can also come from the host LAN's own subnets, so
+that neither a prefix of its own nor routes on the LAN's router or
+systems are needed.  The LAN's systems then look for the guest's
+addresses on the LAN itself, with ARP (IPv4) and Neighbor Solicitations
+(IPv6), so the host has to answer for them there (proxy ARP and proxy
+NDP) and route the traffic into the TUN or utun.  The QETH
+<code>proxy</code> option makes Hercules do that for each address the
+guest registers, and withdraw it again when the guest deletes the address
+or stops (see <a href="hercconf.html#QETH">QETH</a> <code>proxy</code>).
+<ul>
+<li>IPv4: Linux and macOS.
+<li>IPv6: Linux only.  macOS cannot answer Neighbor Solicitations for an
+    address that is routed into a utun (<code>ndp -s ... proxy</code>
+    refuses such an address, and routing it afterwards replaces the proxy
+    entry), so on macOS the guest's IPv6 addresses need a prefix of their
+    own as described above.
+</ul>
+<p>
+In the examples below the host's LAN interface is the bridge
+<code>br0</code> (on a host without a bridge, e.g. <code>eth0</code>;
+<code>en0</code> on macOS), with IPv4 address <code>192.168.1.24/24</code>
+and IPv6 address <code>2001:db8:0:1::24/64</code>.  The guest's addresses
+are <code>192.168.1.173</code> and <code>2001:db8:0:1::173</code>, and
+its VIPA <code>192.168.1.241</code> and <code>2001:db8:0:1::241</code>.
+<p>
+The host (Linux), one QETH for IPv4 and IPv6 (e.g. z/VM):
+<pre>
+0E20-0E22  QETH  ipaddr 192.168.1.24  ipaddr6 2001:db8:0:1::1024  proxy br0
+</pre>
+or, for a guest with separate OSAs for IPv4 and IPv6 (e.g. a z/OS
+<code>IPAQENET</code> and <code>IPAQENET6</code> interface):
+<pre>
+0408-040A  QETH  ipaddr  192.168.1.24        proxy br0
+040C-040E  QETH  ipaddr6 2001:db8:0:1::1024  proxy br0
+</pre>
+<ul>
+<li>Give <code>ipaddr6</code> <b>no</b> prefix size (that is, a
+    <code>/128</code>).  With a <code>/64</code> from the LAN's prefix the
+    host would route the whole LAN prefix into the TUN, and could no
+    longer reach the LAN's other systems.  Without it, the host's address
+    on the TUN is a single address, and each guest address gets a host
+    route of its own into the TUN, which takes precedence over the LAN's
+    <code>/64</code>.  Use an address from the LAN's prefix that no
+    other system uses; it is not reached from the LAN.  The Router
+    Advertisement then gives the guest its default router, but no
+    on-link prefix.
+<li>IP forwarding must be enabled, for IPv4 and IPv6 (see
+    <a href="#forwarding">Enabling IP forwarding</a>), and on Linux proxy
+    NDP must be enabled on the LAN interface.  For example in
+    <i><b>/etc/sysctl.d/60-forwarding.conf</b></i>:
+<pre>
+net.ipv4.ip_forward=1
+net.ipv6.conf.all.forwarding=1
+net.ipv6.conf.br0.proxy_ndp=1
+net.ipv4.neigh.br0.proxy_delay=0
+net.ipv6.neigh.br0.proxy_delay=0
+</pre>
+    The <code>proxy_delay</code> settings are optional: by default Linux
+    delays its proxy answers by up to 0.8 seconds, which shows up as a
+    slow first reply.
+<li>Instead of <code>proxy</code>, IPv4 alone can also be covered by
+    <code>net.ipv4.conf.br0.proxy_arp=1</code>, which makes Linux answer ARP
+    for every address it routes through another interface.
+</ul>
+<p>
+On macOS, the same IPv4 QETH with <code>proxy en0</code> publishes the
+guest's IPv4 addresses; the IPv6 QETH keeps a prefix of its own, routed
+to the host by the LAN's router (Hercules then warns with message
+HHC05113W if <code>proxy</code> is given there too).
+<p>
+The guest uses its LAN addresses directly, with the LAN's router as its
+IPv4 default gateway, e.g. for z/VM TCP/IP:
+<pre>
+HOME
+  192.168.1.173          255.255.255.0  OSDL3@0E20
+  2001:db8:0:1::173                     OSDL3@0E20
+GATEWAY
+  DEFAULTNET  192.168.1.1   OSDL3@0E20  1500  0
+</pre>
+The IPv6 default route again comes from the Router Advertisement.
+<p>
+Once the guest has registered its addresses, the host shows them as
+published:
+<pre>
+$ ip neigh show proxy                               (Linux)
+192.168.1.173 dev br0 proxy
+192.168.1.241 dev br0 proxy
+2001:db8:0:1::173 dev br0 proxy
+2001:db8:0:1::241 dev br0 proxy
+
+$ arp -an | grep published                          (macOS)
+? (192.168.1.173) at 1c:f6:4c:00:00:01 on en0 permanent published [ethernet]
+? (192.168.1.241) at 1c:f6:4c:00:00:01 on en0 permanent published [ethernet]
+</pre>
+<p>
+Only one host may publish a guest's addresses.  Hercules withdraws them
+when the guest or Hercules stops, but not if Hercules is killed: when
+moving a guest to another host, check the old one for entries left
+behind (<code>ip neigh show proxy</code>, <code>arp -an</code>) and
+remove them (<code>sudo ip neigh del proxy <em>address</em> dev br0</code>,
+<code>sudo arp -d <em>address</em></code>), or two hosts will answer for
+the same address.
 
 <h2>What to do if TUN/TAP doesn't work</h2>
 <p>

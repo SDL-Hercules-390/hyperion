@@ -995,6 +995,47 @@ int             TUNTAP_SetRoute6( char*  pszNetDevName,
 
 #endif // defined( HERC_TUN_ROUTE6 )
 
+#if defined( HERC_TUN_PROXY )
+
+//
+// TUNTAP_SetProxy
+//
+// Publish (bAdd != 0) or withdraw a guest address pAddr (network byte
+// order, iFamily AF_INET or AF_INET6) on the host's LAN interface
+// pszLanIfName, so that the host answers ARP or Neighbor Solicitations
+// for it there: as 'ip neigh add proxy pAddr dev pszLanIfName' would on
+// Linux, or 'arp -s pAddr <MAC of pszLanIfName> pub only' on macOS
+// (IPv4 only). hercifc ignores publishing an address that's already
+// published, and withdrawing one that isn't.
+//
+
+int             TUNTAP_SetProxy( char*  pszLanIfName,
+                                 int    iFamily,
+                                 BYTE*  pAddr,
+                                 int    bAdd )
+{
+    struct hifr hifr;
+
+    if( !pszLanIfName || !*pszLanIfName )
+    {
+        // "Invalid net device name %s"
+        WRMSG( HHC00140, "E", pszLanIfName ? pszLanIfName : "NULL" );
+        return -1;
+    }
+    if (!pAddr || (iFamily != AF_INET && iFamily != AF_INET6))
+        return -1;
+
+    memset( &hifr, 0, sizeof( hifr ) );
+    STRLCPY( hifr.proxyreq.ifname, pszLanIfName );
+    hifr.proxyreq.af = iFamily;
+    memcpy( hifr.proxyreq.addr, pAddr, iFamily == AF_INET6 ? 16 : 4 );
+    hifr.hifr_afamily = HIFR_AF_PROXY;
+
+    return TUNTAP_IOCtl( 0, bAdd ? HERC_PROXYADD : HERC_PROXYDEL, (char*)&hifr );
+}
+
+#endif // defined( HERC_TUN_PROXY )
+
 //
 // TUNTAP_SetNetMask
 //
@@ -1697,6 +1738,12 @@ static int      IFC_IOCtl( int fd, unsigned long int iRequest, char* argp )
     case              HERC_RTDEL6:
         request_name="SIOCDELRT inet6"; break;
 #endif // defined( HAVE_NET_IF_UTUN_H )
+#if defined( HERC_TUN_PROXY )
+    case              HERC_PROXYADD:
+        request_name="proxy add"; break;
+    case              HERC_PROXYDEL:
+        request_name="proxy delete"; break;
+#endif
 
     case              SIOCSIFDSTADDR:
         request_name="SIOCSIFDSTADDR"; break;

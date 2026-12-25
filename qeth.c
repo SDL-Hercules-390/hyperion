@@ -678,6 +678,32 @@ static bool tt32_multiple_ip_support()
   #define QETH_TUN_PEER4
 #endif
 
+/* With the 'proxy' option the host publishes the guest's addresses   */
+/* on its LAN interface (proxy ARP, and on Linux proxy NDP too), so   */
+/* the guest can use addresses from the LAN's own subnets.            */
+#if defined( QETH_TUN_PEER4 ) && defined( HERC_TUN_PROXY )
+  #define QETH_TUN_PROXY
+#endif
+
+#if defined( QETH_TUN_PROXY )
+static void tun_proxy_term( void* arg );
+
+/* Publish (or withdraw) a guest address on the host's LAN interface  */
+static void tun_proxy( OSA_GRP* grp, int af, BYTE* addr, int add )
+{
+    /* Nothing is published if the TUN couldn't be created: the host */
+    /* would draw the guest's traffic from the LAN into nowhere.      */
+    if (!grp->ttproxy || !grp->ttifname[0])
+        return;
+    /* At shutdown hercifc is stopped before the devices are closed,  */
+    /* so the published addresses are withdrawn by a shutdown routine */
+    /* of their own, called first (hdl_addshut keeps one per group).  */
+    if (add)
+        hdl_addshut( "qeth_proxy_term", tun_proxy_term, grp );
+    TUNTAP_SetProxy( grp->ttproxy, af, addr, add );
+}
+#endif
+
 #if defined( QETH_TUN_PEER4 )
 /*-------------------------------------------------------------------*/
 /* Point the TUN's host IPv4 address at a guest IPv4 address         */
@@ -772,6 +798,9 @@ static void tun_register4( OSA_GRP* grp, BYTE* ipaddr4 )
     if (grp->l2tap || !grp->ttipaddr || !tun_routable4( ipaddr4 )
         || memcmp( ipaddr4, grp->confipaddr4, 4 ) == 0)
         return;
+#if defined( QETH_TUN_PROXY )
+    tun_proxy( grp, AF_INET, ipaddr4, 1 );
+#endif
     if (!grp->tunpeer4set)
         tun_make_peer4( grp, ipaddr4 );
     else if (tun_needs_route4( grp, ipaddr4 ))
@@ -787,6 +816,10 @@ static void tun_unregister4( OSA_GRP* grp, BYTE* ipaddr4 )
 
     if (grp->l2tap || !grp->ttipaddr || !tun_routable4( ipaddr4 ))
         return;
+#if defined( QETH_TUN_PROXY )
+    if (memcmp( ipaddr4, grp->confipaddr4, 4 ) != 0)
+        tun_proxy( grp, AF_INET, ipaddr4, 0 );
+#endif
     if (!grp->tunpeer4set || memcmp( grp->tunpeer4, ipaddr4, 4 ) != 0)
     {
         if (tun_needs_route4( grp, ipaddr4 ))
@@ -820,9 +853,17 @@ static void tun_unregister_all4( OSA_GRP* grp )
     if (grp->l2tap || !grp->ttipaddr)
         return;
     for (i = 0; i < OSA_MAXIPV4; i++)
-        if (grp->ipaddr4[i].type == IPV4_TYPE_INUSE
-            && tun_needs_route4( grp, grp->ipaddr4[i].addr ))
+    {
+        if (grp->ipaddr4[i].type != IPV4_TYPE_INUSE)
+            continue;
+#if defined( QETH_TUN_PROXY )
+        if (tun_routable4( grp->ipaddr4[i].addr )
+            && memcmp( grp->ipaddr4[i].addr, grp->confipaddr4, 4 ) != 0)
+            tun_proxy( grp, AF_INET, grp->ipaddr4[i].addr, 0 );
+#endif
+        if (tun_needs_route4( grp, grp->ipaddr4[i].addr ))
             tun_route4( grp, grp->ipaddr4[i].addr, 0 );
+    }
     grp->tunpeer4set = 0;
 }
 #endif // defined( QETH_TUN_PEER4 )
@@ -1014,6 +1055,21 @@ static int tun_needs_route6( OSA_GRP* grp, const BYTE* ipaddr6 )
     return 1;
 }
 
+/* Proxy NDP: Linux only. macOS can't publish an IPv6 address that is */
+/* routed into a utun ('ndp -s ... proxy' refuses it, and routing it   */
+/* after publishing it replaces the published entry).                  */
+#if defined( QETH_TUN_PROXY ) && !defined( HAVE_NET_IF_UTUN_H )
+  #define QETH_TUN_PROXY6
+
+/* Is a guest IPv6 address published on the host's LAN interface?    */
+static int tun_proxies6( OSA_GRP* grp, const BYTE* ipaddr6 )
+{
+    return grp->ttproxy && !grp->l2tap && grp->ttipaddr6
+        && tun_routable6( ipaddr6 )
+        && memcmp( ipaddr6, grp->confipaddr6, 16 ) != 0;
+}
+#endif
+
 /* A guest IPv6 address was registered                               */
 static void tun_register6( OSA_GRP* grp, BYTE* ipaddr6, char* charip6 )
 {
@@ -1026,6 +1082,10 @@ static void tun_register6( OSA_GRP* grp, BYTE* ipaddr6, char* charip6 )
         WRMSG( HHC05112, "W", grp->ttifname, charip6 );
         return;
     }
+#if defined( QETH_TUN_PROXY6 )
+    if (tun_proxies6( grp, ipaddr6 ))
+        tun_proxy( grp, AF_INET6, ipaddr6, 1 );
+#endif
     if (tun_needs_route6( grp, ipaddr6 ))
         TUNTAP_SetRoute6( grp->ttifname, ipaddr6, 128, 1 );
 }
@@ -1033,6 +1093,10 @@ static void tun_register6( OSA_GRP* grp, BYTE* ipaddr6, char* charip6 )
 /* A guest IPv6 address was unregistered                             */
 static void tun_unregister6( OSA_GRP* grp, BYTE* ipaddr6 )
 {
+#if defined( QETH_TUN_PROXY6 )
+    if (tun_proxies6( grp, ipaddr6 ))
+        tun_proxy( grp, AF_INET6, ipaddr6, 0 );
+#endif
     if (tun_needs_route6( grp, ipaddr6 ))
         TUNTAP_SetRoute6( grp->ttifname, ipaddr6, 128, 0 );
 }
@@ -1047,6 +1111,31 @@ static void tun_unregister_all6( OSA_GRP* grp )
             tun_unregister6( grp, grp->ipaddr6[i].addr );
 }
 #endif // defined( HERC_TUN_ROUTE6 )
+
+#if defined( QETH_TUN_PROXY )
+/* Hercules is shutting down: withdraw the guest's published          */
+/* addresses while hercifc is still there (see tun_proxy).            */
+static void tun_proxy_term( void* arg )
+{
+    OSA_GRP* grp = (OSA_GRP*) arg;
+    int      i;
+
+    if (!grp->ttproxy || grp->l2tap)
+        return;
+    if (grp->ttipaddr)
+        for (i = 0; i < OSA_MAXIPV4; i++)
+            if (grp->ipaddr4[i].type == IPV4_TYPE_INUSE
+                && tun_routable4( grp->ipaddr4[i].addr )
+                && memcmp( grp->ipaddr4[i].addr, grp->confipaddr4, 4 ) != 0)
+                TUNTAP_SetProxy( grp->ttproxy, AF_INET, grp->ipaddr4[i].addr, 0 );
+#if defined( QETH_TUN_PROXY6 )
+    for (i = 0; i < OSA_MAXIPV6; i++)
+        if (grp->ipaddr6[i].type == IPV6_TYPE_INUSE
+            && tun_proxies6( grp, grp->ipaddr6[i].addr ))
+            TUNTAP_SetProxy( grp->ttproxy, AF_INET6, grp->ipaddr6[i].addr, 0 );
+#endif
+}
+#endif // defined( QETH_TUN_PROXY )
 
 /*-------------------------------------------------------------------*/
 /* Register local IPv6 address                                       */
@@ -5259,6 +5348,14 @@ U32 mask4;
             grp->l2tap = 1;
             continue;
         }
+#if defined( QETH_TUN_PROXY )
+        else if(!strcasecmp("proxy",argv[i]) && (i+1) < argc)
+        {
+            free( grp->ttproxy );
+            grp->ttproxy = strdup(argv[++i]);
+            continue;
+        }
+#endif
         else
         {
             // HHC00918 "%1d:%04X %s: option %s unknown or specified incorrectly"
@@ -5394,6 +5491,60 @@ U32 mask4;
             free( grp->ttgateway );
             grp->ttgateway = NULL;
         }
+
+#if defined( QETH_TUN_PROXY )
+        /* 'proxy' names an existing host LAN interface, and only makes */
+        /* sense in Layer 3 mode: with tap the guest is on the LAN       */
+        /* (bridge) itself and answers ARP and NDP for itself.           */
+        if (grp->ttproxy)
+        {
+            if (grp->l2tap)
+            {
+                // HHC00918 "%1d:%04X %s: Option %s unknown or specified incorrectly"
+                WRMSG( HHC00918, "W", LCSS_DEVNUM, dev->typname, "proxy" );
+                free( grp->ttproxy );
+                grp->ttproxy = NULL;
+            }
+            else if (strlen( grp->ttproxy ) >= IFNAMSIZ
+                     || !if_nametoindex( grp->ttproxy ))
+            {
+                // HHC00916 "%1d:%04X %s: option %s value %s invalid"
+                WRMSG( HHC00916, "E", LCSS_DEVNUM, dev->typname,
+                                     "proxy", grp->ttproxy );
+                retcode = -1;
+                free( grp->ttproxy );
+                grp->ttproxy = NULL;
+            }
+#if defined( ENABLE_IPV6 )
+            else if (grp->ttipaddr6)
+            {
+#if defined( HAVE_NET_IF_UTUN_H )
+                // HHC05113 "%1d:%04X %s: Option proxy: macOS cannot publish the guest's IPv6 addresses on %s; IPv4 only"
+                WRMSG( HHC05113, "W", LCSS_DEVNUM, dev->typname, grp->ttproxy );
+#else
+                /* Linux answers for published IPv6 addresses only   */
+                /* with proxy_ndp set on the interface.              */
+                char  path[ 128 ];
+                FILE* f;
+                int   on = -1;
+
+                MSGBUF( path, "/proc/sys/net/ipv6/conf/%s/proxy_ndp", grp->ttproxy );
+                if ((f = fopen( path, "r" )))
+                {
+                    if (fscanf( f, "%d", &on ) != 1)
+                        on = -1;
+                    fclose( f );
+                }
+                if (on == 0)
+                {
+                    // HHC05114 "%1d:%04X %s: Option proxy: net.ipv6.conf.%s.proxy_ndp is 0; the guest's IPv6 addresses are not answered for until it is 1"
+                    WRMSG( HHC05114, "W", LCSS_DEVNUM, dev->typname, grp->ttproxy );
+                }
+#endif
+            }
+#endif // defined( ENABLE_IPV6 )
+        }
+#endif // defined( QETH_TUN_PROXY )
 
         if (1
             && !grp->ttnetmask
@@ -5708,6 +5859,10 @@ OSA_GRP *grp = (OSA_GRP*)(group ? group->grp_data : NULL);
         free( grp->ttmtu     );
         free( grp->ttchpid   );
         free( grp->ttgateway );
+#if defined( QETH_TUN_PROXY )
+        hdl_delshut( tun_proxy_term, grp );
+#endif
+        free( grp->ttproxy   );
 
         if (grp->l2tap)
         {

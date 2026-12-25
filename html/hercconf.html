@@ -3968,6 +3968,13 @@ FISH TEST...
                     again when the guest deletes the address. Without a
                     prefix size every guest address gets a host route.
                     <p>
+                    Leave the prefix size off when the guest's addresses are
+                    to come from the host LAN's own prefix (together with
+                    <code>proxy</code>, Linux only): with a <code>/64</code>
+                    from the LAN's prefix, the host would route the whole
+                    LAN prefix into the TUN. See
+                    <a href="herctcp.html#ipv6lan">The guest in the host's LAN</a>.
+                    <p>
                     In Layer&nbsp;3 mode (and not with <code>tap</code>, nor on
                     Windows) the emulated OSA acts as the guest's IPv6 router,
                     as a real OSA-Express does neighbor discovery on behalf of
@@ -4073,6 +4080,46 @@ FISH TEST...
                     <p>
                     Specify the same address as the default route in the
                     guest's TCP/IP profile.
+                    <p>
+
+                <dt><code>proxy &nbsp;<em>interface</em></code>
+                <dd><p>
+                    <b><i>Only available on Linux and macOS, in Layer&nbsp;3
+                    mode (not with <code>tap</code>)</i></b><br>
+                    Names the host's LAN interface (e.g. <code>eth0</code>,
+                    a bridge such as <code>br0</code>, or <code>en0</code> on
+                    macOS) on which Hercules publishes the guest's addresses,
+                    so that the guest can use addresses from the LAN's own
+                    subnets. The host then answers ARP requests and IPv6
+                    Neighbor Solicitations from other LAN hosts for the
+                    guest's addresses, and routes the traffic into the TUN or
+                    utun.
+                    <p>
+                    Each address is published when the guest registers it and
+                    withdrawn when the guest deletes it, or when the guest or
+                    Hercules stops; the host's own <code>ipaddr</code> and
+                    <code>ipaddr6</code> addresses are not published. It is
+                    the same as entering, for each guest address:
+                    <ul>
+                    <li>on Linux,
+                        <code>ip neigh add proxy <em>address</em> dev <em>interface</em></code>
+                        (IPv4) and
+                        <code>ip -6 neigh add proxy <em>address</em> dev <em>interface</em></code>
+                        (IPv6);
+                    <li>on macOS,
+                        <code>arp -s <em>address</em> <em>MAC-of-interface</em> pub only</code>
+                        (IPv4 only).
+                    </ul>
+                    <p>
+                    The host must forward IPv4 and IPv6 packets. On Linux the
+                    published IPv6 addresses are only answered for with
+                    <code>net.ipv6.conf.<em>interface</em>.proxy_ndp=1</code>;
+                    Hercules warns with message HHC05114W when it is 0.
+                    macOS cannot publish IPv6 addresses that are routed into
+                    a utun, so there the guest's IPv6 addresses need a prefix
+                    of their own that the LAN's router routes to the host
+                    (message HHC05113W). See
+                    <a href="herctcp.html#ipv6lan">The guest in the host's LAN</a>.
                     <p>
 
                 <dt><code>mtu &nbsp;<em>bytes</em></code>

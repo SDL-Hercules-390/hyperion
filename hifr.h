@@ -156,6 +156,38 @@
 #endif // defined( HAVE_NET_IF_UTUN_H )
 
 //---------------------------------------------------------------------
+// A proxy ARP or NDP entry for a guest address (QETH 'proxy' option)
+//---------------------------------------------------------------------
+/*
+  Publish a guest address on one of the host's LAN interfaces, so that
+  the host answers ARP (IPv4) or Neighbor Solicitations (IPv6) for it
+  there and then routes the traffic into the TUN or utun: as
+  'ip neigh add proxy <addr> dev <ifname>' would on Linux, or
+  'arp -s <addr> <ifname's MAC> pub only' on macOS (IPv4 only: macOS
+  can't proxy NDP for an address that is routed into a utun).
+  HERC_PROXYADD and HERC_PROXYDEL are request codes between Hercules
+  and hercifc only, never ioctls.
+*/
+#if defined( HAVE_NET_IF_UTUN_H ) ||                                \
+    (defined( __linux__ ) && defined( OPTION_TUNTAP_DELADD_ROUTES ))
+  #define HERC_TUN_PROXY
+#endif
+
+#if defined( HERC_TUN_PROXY )
+
+  struct hifr_proxyreq
+  {
+    char           ifname[IFNAMSIZ];    // (the host's LAN interface)
+    int            af;                  // (AF_INET or AF_INET6)
+    unsigned char  addr[16];            // (guest address, 4 or 16 bytes)
+  };
+
+  #define HERC_PROXYADD               _IOW( 'H', 65, struct hifr_proxyreq )
+  #define HERC_PROXYDEL               _IOW( 'H', 66, struct hifr_proxyreq )
+
+#endif // defined( HERC_TUN_PROXY )
+
+//---------------------------------------------------------------------
 //          The INTERNAL Hercules 'hifr' structure
 //---------------------------------------------------------------------
 /*
@@ -213,6 +245,11 @@ struct hifr
     struct hifr_rt6req rt6req;
 #endif
 
+#if defined( HERC_TUN_PROXY )
+    /* Proxy ARP/NDP entry on the host's LAN interface */
+    struct hifr_proxyreq proxyreq;
+#endif
+
 #if defined(__FreeBSD__)
     /* FreeBSD IPv4 aliasing */
     struct in_aliasreq in_aliasreq;
@@ -234,6 +271,7 @@ typedef struct hifr hifr;
 #define HIFR_AF_INET6_ALIAS_DARWIN 6            /* macOS in6_aliasreq */
 #define HIFR_AF_INET6_ROUTE        7            /* hifr_rt6req        */
 #define HIFR_AF_INET4_ROUTE_DARWIN 8            /* macOS hifr_rt4req  */
+#define HIFR_AF_PROXY              9            /* hifr_proxyreq      */
 
 /*-------------------------------------------------------------------*/
 /*  Convenience macros (unchanged except where noted)                */

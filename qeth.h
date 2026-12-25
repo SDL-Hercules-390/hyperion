@@ -203,6 +203,10 @@ typedef struct _OSA_GRP {
     char *ttipaddr6;            /* IPv6 address of the interface     */
     char *ttpfxlen6;            /* IPv6 Prefix length of interface   */
 
+    char *ttproxy;              /* Host LAN interface on which the   */
+                                /* guest's addresses are published   */
+                                /* (proxy ARP/NDP), or NULL          */
+
     char *ttchpid;              /* chpid                             */
 
     BYTE  confipaddr4[4];       /* IPv4 address of the interface in  */
