@@ -150,15 +150,24 @@ static int TUNTAP_SetMode (int fd, struct hifr *hifr, int iFlags)
         memcpy (&ctlreq.iru.hifr, hifr, sizeof (struct hifr));
         VERIFY(CTLREQ_SIZE == write (ifd[1], &ctlreq, CTLREQ_SIZE));
 
-        /* Get response, if any, from hercifc */
-        FD_ZERO (&selset);
-        FD_SET (ifd[1], &selset);
+        /* Get response, if any, from hercifc. A signal may interrupt  */
+        /* the wait (e.g. while another QETH or CTCI device is creating */
+        /* its interface at the same time): keep waiting then. Linux    */
+        /* leaves the time still to wait in tv.                         */
         tv.tv_sec = 5;
         tv.tv_usec = 0;
-        rc = select (ifd[1]+1, &selset, NULL, NULL, &tv);
+        do
+        {
+            FD_ZERO (&selset);
+            FD_SET (ifd[1], &selset);
+            rc = select (ifd[1]+1, &selset, NULL, NULL, &tv);
+        }
+        while (rc < 0 && errno == EINTR);
         if (rc > 0)
         {
-            rc = read (ifd[1], &ctlreq, CTLREQ_SIZE);
+            do
+                rc = read (ifd[1], &ctlreq, CTLREQ_SIZE);
+            while (rc < 0 && errno == EINTR);
             if (rc > 0)
                 memcpy (hifr, &ctlreq.iru.hifr, sizeof (struct hifr));
         }
