@@ -553,6 +553,7 @@ EXTRA_DIST =                    \
      skey390z.list              \
      skey390z.pdf               \
      skey390z.tst               \
+     sortl.tst                  \
      srdt.txt                   \
      SRSTU.tst                  \
      ssk370.xxx                 \

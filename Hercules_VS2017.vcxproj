@@ -445,6 +445,7 @@
     <ClCompile Include="skey.c" />
     <ClCompile Include="sllib.c" />
     <ClCompile Include="sockdev.c" />
+    <ClCompile Include="sortl.c" />
     <ClCompile Include="sr.c" />
     <ClCompile Include="stack.c" />
     <ClCompile Include="strsignal.c" />
@@ -1166,6 +1167,7 @@
     <None Include="tests\skey390z.pdf" />
     <None Include="tests\skey370.tst" />
     <None Include="tests\skey390z.tst" />
+    <None Include="tests\sortl.tst" />
     <None Include="tests\ssk370.xxx" />
     <None Include="tests\sske.assemble" />
     <None Include="tests\sske.listing" />
