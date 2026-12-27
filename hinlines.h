@@ -105,7 +105,13 @@ static inline void __optimize_clear( void* addr, size_t n )
 
 /*-------------------------------------------------------------------*/
 
-#if defined( _GCC_SSE2_ ) || defined ( _MSVC_ )
+/*
+    memset is the default: today's C libraries choose the fastest way
+    for the processor at run time, and leave the buffer in the cache,
+    where the device handler needs it next. The SSE2 version bypasses
+    the cache. To use it, build with -DOPTION_SSE2_CLEAR_IO_BUFFER.
+*/
+#if defined( OPTION_SSE2_CLEAR_IO_BUFFER ) && (defined( _GCC_SSE2_ ) || defined ( _MSVC_ ))
 static inline void __clear_io_buffer( void* addr, size_t n )
 {
     unsigned int x;
