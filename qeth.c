@@ -117,6 +117,9 @@ DISABLE_GCC_UNUSED_FUNCTION_WARNING;
 #include "mpc.h"
 #include "tuntap.h"
 #include "resolve.h"
+#if defined( ENABLE_IPV6 ) && !defined( OPTION_W32_CTCI )
+  #include <ifaddrs.h>
+#endif
 #include "ctcadpt.h"
 #include "hercifc.h"
 #include "qeth.h"
@@ -1112,6 +1115,115 @@ static void tun_unregister_all6( OSA_GRP* grp )
     for (i = 0; i < OSA_MAXIPV6; i++)
         if (grp->ipaddr6[i].type == IPV6_TYPE_INUSE)
             tun_unregister6( grp, grp->ipaddr6[i].addr );
+}
+
+/* Do the IPv6 networks addr1/pfx1 and addr2/pfx2 clash? Two prefixes */
+/* clash when they overlap: the host can route them into only one     */
+/* interface. Two single addresses (/128) clash when they're equal.   */
+/* A single address within another prefix doesn't (the host route of  */
+/* the single address wins), e.g. a /128 ipaddr6 in the LAN's /64.    */
+static int tun_clash6( const BYTE* addr1, int pfx1,
+                       const BYTE* addr2, int pfx2 )
+{
+    int bits, i;
+
+    if (pfx1 >= 128 || pfx2 >= 128)
+        return pfx1 >= 128 && pfx2 >= 128 && memcmp( addr1, addr2, 16 ) == 0;
+
+    bits = min( pfx1, pfx2 );
+    for (i = 0; bits > 0; i++, bits -= 8)
+    {
+        BYTE mask = (bits >= 8) ? 0xFF : (BYTE)(0xFF << (8 - bits));
+        if ((addr1[i] ^ addr2[i]) & mask)
+            return 0;
+    }
+    return 1;
+}
+
+/* Warn when the ipaddr6 network of a group clashes with that of     */
+/* another QETH group, or with an IPv6 network on one of the host's  */
+/* interfaces: the host can route it into only one of them, so the   */
+/* other one's guest gets no IPv6 traffic (and adding the route a    */
+/* second time fails without a message). Called once the group is   */
+/* complete.                                                          */
+static void tun_check_prefix6( DEVBLK* dev, OSA_GRP* grp )
+{
+    DEVBLK*  odev;
+    OSA_GRP* ogrp;
+    char     what[ 64 ];
+    char     owner[ 64 ];
+    int      pfxlen = tun_pfxlen6( grp );
+    struct ifaddrs *ifap, *ifa;
+
+    if (!grp->ttipaddr6 || grp->l2tap)
+        return;
+
+    MSGBUF( what, "%s/%d", grp->ttipaddr6, pfxlen );
+
+    /* The other QETH groups (their TUNs may not exist yet) */
+    for (odev = sysblk.firstdev; odev; odev = odev->nextdev)
+    {
+        if (!odev->allocated || odev->hnd != dev->hnd || odev->member
+            || !odev->group || odev->group == dev->group
+            || !(ogrp = (OSA_GRP*)odev->group->grp_data)
+            || !ogrp->ttipaddr6 || ogrp->l2tap)
+            continue;
+        if (tun_clash6( grp->confipaddr6, pfxlen,
+                        ogrp->confipaddr6, tun_pfxlen6( ogrp ) ))
+        {
+            char other[ 64 ];
+            MSGBUF( other, "%s/%d", ogrp->ttipaddr6, tun_pfxlen6( ogrp ) );
+            MSGBUF( owner, "%1d:%04X", SSID_TO_LCSS( odev->ssid ), odev->devnum );
+            // HHC05115 "%1d:%04X %s: ipaddr6 %s clashes with %s of %s; the host can route it into only one of them"
+            WRMSG( HHC05115, "W", LCSS_DEVNUM, dev->typname, what, other, owner );
+        }
+    }
+
+    /* The host's interfaces (but not the other groups' TUNs again) */
+    if (getifaddrs( &ifap ) != 0)
+        return;
+    for (ifa = ifap; ifa; ifa = ifa->ifa_next)
+    {
+        struct sockaddr_in6* sin6;
+        const BYTE* m;
+        char  other[ 64 ];
+        char  addr[ 46 ];
+        int   opfx = 0, i, b, ours = 0;
+
+        if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET6
+            || !ifa->ifa_netmask || !ifa->ifa_name)
+            continue;
+        sin6 = (struct sockaddr_in6*) ifa->ifa_addr;
+        if (IN6_IS_ADDR_LINKLOCAL( &sin6->sin6_addr )
+            || IN6_IS_ADDR_LOOPBACK( &sin6->sin6_addr )
+            || IN6_IS_ADDR_MULTICAST( &sin6->sin6_addr ))
+            continue;
+
+        for (odev = sysblk.firstdev; odev && !ours; odev = odev->nextdev)
+            if (odev->allocated && odev->hnd == dev->hnd && !odev->member
+                && odev->group && odev->group->grp_data
+                && strcmp( ((OSA_GRP*)odev->group->grp_data)->ttifname,
+                           ifa->ifa_name ) == 0)
+                ours = 1;
+        if (ours)
+            continue;
+
+        m = (const BYTE*) &((struct sockaddr_in6*) ifa->ifa_netmask)->sin6_addr;
+        for (i = 0; i < 16; i++)
+            for (b = 7; b >= 0; b--)
+                if (m[i] & (1 << b))
+                    opfx++;
+
+        if (tun_clash6( grp->confipaddr6, pfxlen,
+                        (const BYTE*) &sin6->sin6_addr, opfx ))
+        {
+            hinet_ntop( AF_INET6, &sin6->sin6_addr, addr, sizeof( addr ));
+            MSGBUF( other, "%s/%d", addr, opfx );
+            // HHC05115 "%1d:%04X %s: ipaddr6 %s clashes with %s of %s; the host can route it into only one of them"
+            WRMSG( HHC05115, "W", LCSS_DEVNUM, dev->typname, what, other, ifa->ifa_name );
+        }
+    }
+    freeifaddrs( ifap );
 }
 #endif // defined( HERC_TUN_ROUTE6 )
 
@@ -6023,6 +6135,12 @@ U32 mask4;
         }
         if(grp->ttpfxlen6)
             makepfxmask6( grp->ttpfxlen6, grp->confpfxmask6 );
+
+#if defined( HERC_TUN_ROUTE6 )
+        /* A network another interface already has can't be routed here */
+        if (retcode == 0)
+            tun_check_prefix6( dev, grp );
+#endif
     }
 
     return retcode;

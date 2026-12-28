@@ -521,6 +521,11 @@ and <code>2001:db8:0:6::/64</code> the guest's link; with a prefix
 delegated by an internet provider (e.g. a <code>/56</code> or
 <code>/48</code>) one of its other <code>/64</code>s can be used, so that
 the guest can reach the internet as well.
+Each QETH needs a prefix of its own: the host can route a prefix into
+only one TUN or utun interface, so with the same prefix on two QETHs
+only one of their guests gets IPv6 traffic.  Hercules warns with message
+HHC05115W when the <code>ipaddr6</code> network of a QETH clashes with
+that of another QETH, or with a network on one of the host's interfaces.
 <p>
 The host (here with IPv4 address <code>192.168.1.24</code> and IPv6
 address <code>2001:db8:0:1::24</code> on the LAN):
