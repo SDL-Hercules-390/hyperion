@@ -1930,6 +1930,36 @@ static int dp_any_started( OSA_GRP* grp )
     return 0;
 }
 
+/* A data path stopped (STOPLAN), or is being set up again: forget  */
+/* the guest addresses of its protocol, unless another started path  */
+/* carries that protocol too. With one data device this happens when */
+/* the read device halts, or at ULP_ENABLE, but with more the read   */
+/* device stays up for the other paths, and when the path starts     */
+/* again the guest registers its addresses again (SETIP), which a    */
+/* still registered address would fail (IPA_RC_IP_ADDR_ALREADY_USED).*/
+static void dp_forget_addrs( DEVBLK* dev, OSA_GRP* grp, OSA_DPATH* dp )
+{
+    BYTE others = 0;
+    int  i;
+
+    if (!dp || !dp->proto || !QETH_MULTI_DP( dev ))
+        return;
+    for (i = 0; i < grp->ndpath; i++)
+        if (&grp->dpath[i] != dp && grp->dpath[i].started)
+            others |= grp->dpath[i].proto;
+
+    if ((dp->proto & DPATH_IPV4) && !(others & DPATH_IPV4))
+    {
+        dp_trace( dev, "DP data device %04X: IPv4 addresses unregistered", dp->ddev );
+        unregister_all_ipv4( grp );
+    }
+    if ((dp->proto & DPATH_IPV6) && !(others & DPATH_IPV6))
+    {
+        dp_trace( dev, "DP data device %04X: IPv6 addresses unregistered", dp->ddev );
+        unregister_all_ipv6( grp );
+    }
+}
+
 /* The data device for a packet of IP version 'ver' (4 or 6): the    */
 /* active data device whose data path carries that protocol. NULL if */
 /* a data path carries it but its device isn't active, i.e. drop the */
@@ -2285,7 +2315,10 @@ U16 offph;
                     /* Disable the TUN or TAP interface, unless another */
                     /* data path still uses it.                         */
                     if (dp)
+                    {
                         dp->started = 0;
+                        dp_forget_addrs( dev, grp, dp );
+                    }
                     if (!dp_any_started( grp ))
                         VERIFY( qeth_disable_interface( dev, grp ) == 0);
                     else
@@ -8038,6 +8071,8 @@ U16 uLength4;
         for (i = 0; i < grp->ndpath && grp->dpath[i].ddev != ddev; i++);
         if (i < OSA_MAX_DATAPATHS)
         {
+            if (i < grp->ndpath)            /* (set up again)       */
+                dp_forget_addrs( dev, grp, &grp->dpath[i] );
             grp->dpath[i].ddev = ddev;
             memcpy( grp->dpath[i].htulpconn, grp->htulpconn, MPC_TOKEN_LENGTH );
             memcpy( grp->dpath[i].gtulpconn, grp->gtulpconn, MPC_TOKEN_LENGTH );

@@ -714,7 +714,9 @@ with three devices has only one data device, so give it four: the read
 device, the write device and two data devices.  Both interfaces share the
 read and write devices, and the TUN or utun interface.  Hercules delivers
 the inbound IPv4 packets to the data device of the interface that started
-IPv4, and the IPv6 packets to the one that started IPv6.
+IPv4, and the IPv6 packets to the one that started IPv6.  Each interface
+can be stopped and started on its own (<code>VARY TCPIP,,STOP</code> and
+<code>START</code>) while the other one keeps running.
 <p>
 The host (Linux, the guest in the host's LAN, see
 <a href="#ipv6lan">above</a>):
