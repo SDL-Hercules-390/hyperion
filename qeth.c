@@ -120,6 +120,9 @@ DISABLE_GCC_UNUSED_FUNCTION_WARNING;
 #include "ctcadpt.h"
 #include "hercifc.h"
 #include "qeth.h"
+
+/* The data device state of a group member (see OSA_DDS in qeth.h)   */
+#define DDS( _dev )  (&((OSA_GRP*)(_dev)->group->grp_data)->dds[(_dev)->member])
 #include "opcode.h"
 #include "inline.h"
 #include "tuntap.h"
@@ -1752,6 +1755,145 @@ static int qeth_create_interface (DEVBLK *dev, OSA_GRP *grp)
 
 
 /*-------------------------------------------------------------------*/
+/* Multiple data paths                                               */
+/*-------------------------------------------------------------------*/
+/* A group of more than three devices can have more than one data    */
+/* device: the guest opens one ULP connection (data path) per data   */
+/* device, e.g. z/OS one for its IPAQENET and one for its IPAQENET6  */
+/* interface. Each data device runs its own ACTIVATE QUEUES loop and */
+/* writes its output to the one TUN; one of them reads the TUN and,  */
+/* in Layer 3 mode over TUN, hands each packet to the data device    */
+/* whose data path carries its protocol (see dp_dispatch).           */
+/*-------------------------------------------------------------------*/
+#define QETH_MULTI_DP( dev )  ((dev)->group->members > OSA_GROUP_SIZE)
+
+/* Are TUN packets dispatched to the data devices by protocol?       */
+#define DP_DISPATCH( dev, grp )  (QETH_MULTI_DP( dev ) && (grp)->l3 && !(grp)->l2tap)
+
+/* Most packets waiting for one data device before more are dropped  */
+#define DP_MAX_WAITING  1024
+
+/* Log a data path event (debugupdown, groups of more than 3 only)   */
+static void dp_trace( DEVBLK* dev, const char* fmt, ... )
+{
+    char     buf[256];
+    va_list  vargs;
+    OSA_GRP* grp = (OSA_GRP*)dev->group->grp_data;
+
+    if (!QETH_MULTI_DP( dev ) || !grp || !(grp->debugmask & DBGQETHUPDOWN))
+        return;
+
+    va_start( vargs, fmt );
+    vsnprintf( buf, sizeof( buf ), fmt, vargs );
+    va_end( vargs );
+
+    // HHC03991 "%1d:%04X %s: %s"
+    WRMSG( HHC03991, "I", LCSS_DEVNUM, dev->typname, buf );
+}
+
+static U32 dp_token( const BYTE* token )
+{
+    U32 u;
+    FETCH_FW( u, token );
+    return u;
+}
+
+/* Find the data path whose host ULP connection token is 'token'. */
+static OSA_DPATH* dp_find( OSA_GRP* grp, const BYTE* token )
+{
+    int i;
+    for (i = 0; i < grp->ndpath; i++)
+        if (memcmp( grp->dpath[i].htulpconn, token, MPC_TOKEN_LENGTH ) == 0)
+            return &grp->dpath[i];
+    return NULL;
+}
+
+/* Has any data path started its LAN (STARTLAN without STOPLAN)?     */
+static int dp_any_started( OSA_GRP* grp )
+{
+    int i;
+    for (i = 0; i < grp->ndpath; i++)
+        if (grp->dpath[i].started)
+            return 1;
+    return 0;
+}
+
+/* The data device for a packet of IP version 'ver' (4 or 6): the    */
+/* active data device whose data path carries that protocol. NULL if */
+/* a data path carries it but its device isn't active, i.e. drop the */
+/* packet; 'dflt' if no data path claims the protocol (yet).         */
+static DEVBLK* dp_target( DEVBLK* dflt, OSA_GRP* grp, int ver )
+{
+    BYTE    bit = (ver == 6) ? DPATH_IPV6 : DPATH_IPV4;
+    int     claimed = 0;
+    int     i, m;
+    DEVGRP* group = dflt->group;
+
+    for (i = 0; i < grp->ndpath; i++)
+    {
+        if (!(grp->dpath[i].proto & bit))
+            continue;
+        claimed = 1;
+        for (m = 0; m < group->members; m++)
+        {
+            DEVBLK* d = group->memdev[m];
+            if (d && d->devnum == grp->dpath[i].ddev
+                  && d->qdio.acqstate == ACQ_STATE_ACTIVE)
+                return d;
+        }
+    }
+    return claimed ? NULL : dflt;
+}
+
+/* Queue an IP packet for a data device's input queues and wake up   */
+/* its ACTIVATE QUEUES loop. 'dev' is the device that has it; with   */
+/* several data devices the packet goes to the one for its protocol. */
+/* The buffer is freed if no data device can take it.                */
+static void dp_queue_packet( DEVBLK* dev, OSA_GRP* grp, OSA_BHR* bhr )
+{
+    DEVBLK*  to = dev;
+    OSA_PIME pime;
+    int      wake;
+
+    if (DP_DISPATCH( dev, grp ))
+    {
+        BYTE* pkt = (BYTE*)bhr + SizeBHR;
+        to = dp_target( dev, grp, pkt[0] >> 4 );
+        if (!to || DDS( to )->l3r.numbhr >= DP_MAX_WAITING)
+        {
+            dev->qdio.dropcnt++;
+            if (grp->debugmask & DBGQETHDROP)
+            {
+                // "%1d:%04X %s: %s: Input dropped: %s"
+                WRMSG( HHC03810, "W", LCSS_DEVNUM, dev->typname, grp->ttifname,
+                    to ? "Data device not taking input" : "No active data device for the protocol" );
+            }
+            if (bhr->content) free( bhr->content );
+            free( bhr );
+            return;
+        }
+    }
+
+    /* Wake up the ACTIVATE QUEUES loop to pass it on to the guest. */
+    /* When dispatching, only another device's loop is woken, and   */
+    /* only when its chain was empty: the loop empties its chain    */
+    /* each time round, and a wakeup per packet could fill the pipe.*/
+    wake = !DP_DISPATCH( dev, grp )
+        || (to != dev && DDS( to )->l3r.numbhr == 0);
+
+    add_buffer_to_chain( &DDS( to )->l3r, bhr );
+
+    if (!wake)
+        return;
+
+    memset( &pime, 0, sizeof(OSA_PIME) );
+    pime.length = 2;
+    pime.signal = QDSIG_WAKEUP;
+    VERIFY( qeth_write_pipe( DDS( to )->ppfd[1], &pime ) == 2 );
+}
+
+
+/*-------------------------------------------------------------------*/
 /* Adapter Command Routine                                           */
 /*-------------------------------------------------------------------*/
 static void osa_adapter_cmd(DEVBLK *dev, MPC_TH *req_th, int datalen)
@@ -1811,6 +1953,9 @@ U16 offph;
                 rsp_bhr = NULL;
 
             }
+
+            dp_trace( dev, "DP %s, RRH token %08X",
+                dev->dev_data, dp_token( req_rrh->token ));
 
             // Add response buffer to chain.
             add_buffer_to_chain( &grp->idx, rsp_bhr );
@@ -1877,6 +2022,9 @@ U16 offph;
                 rsp_bhr = NULL;
             }
 
+            dp_trace( dev, "DP %s, RRH token %08X",
+                dev->dev_data, dp_token( req_rrh->token ));
+
             // Add response buffer to chain.
             add_buffer_to_chain( &grp->idx, rsp_bhr );
             signal_idx_event( grp );
@@ -1901,6 +2049,7 @@ U16 offph;
 
             U16      proto;
             char     protoc[10];
+            OSA_DPATH* dp;          /* The data path it configures   */
 
             int      ipasize = SIZE_IPA;
             int      ipadatasize = -1;
@@ -1930,12 +2079,38 @@ U16 offph;
 
             /* Modify the response MPC_TH and MPC_RRH. */
             /* STORE_FW( rsp_th->seqnum, 0 ); */
+            /* (The ULP responses' sequence numbers carry on: with  */
+            /* several data paths, a ULP exchange for one can come  */
+            /* after the IPA commands for another have begun. They  */
+            /* start afresh with each CM connection, at CM_ENABLE.) */
             grp->seqnumth = -2;
-            grp->seqnumcm = 0;
             STORE_FW( rsp_th->seqnum, ++grp->seqnumth );
             STORE_HW( rsp_th->unknown10, 0x0FFC );        /* !!! */
             rsp_rrh->proto = PROTOCOL_UNKNOWN;
-            memcpy( rsp_rrh->token, grp->gtulpconn, MPC_TOKEN_LENGTH );
+
+            /* The request carries our ULP connection token for the data */
+            /* path it configures; the response carries the guest's.     */
+            dp = dp_find( grp, req_rrh->token );
+            memcpy( rsp_rrh->token, dp ? dp->gtulpconn : grp->gtulpconn,
+                    MPC_TOKEN_LENGTH );
+
+            /* The data path's protocol: where the TUN's packets of */
+            /* that protocol go when there are several data paths.  */
+            FETCH_HW(proto,ipa->proto);
+            if (dp)
+            {
+                BYTE bit = (proto == IPA_PROTO_IPV4) ? DPATH_IPV4
+                         : (proto == IPA_PROTO_IPV6) ? DPATH_IPV6 : 0;
+                if (bit && !(dp->proto & bit))
+                {
+                    dp->proto |= bit;
+                    dp_trace( dev, "DP data device %04X carries IPv%c",
+                        dp->ddev, bit == DPATH_IPV4 ? '4' : '6' );
+                }
+            }
+            dp_trace( dev, "DP IPA cmd %02X proto %04X, RRH token %08X: data device %04X",
+                ipa->cmd, proto, dp_token( req_rrh->token ),
+                dp ? dp->ddev : 0xFFFF );
 
             /* Make a note of the protocol the request relates to. */
             FETCH_HW(proto,ipa->proto);
@@ -1973,6 +2148,9 @@ U16 offph;
                     ipasize = SIZE_IPA_SHORT;
                     ipadatasize = 0;
 
+                    if (dp)
+                        dp->started = 1;
+
                     /* Enable the TUN or TAP interface */
                     VERIFY( qeth_enable_interface( dev, grp ) == 0);
                 }
@@ -1992,8 +2170,15 @@ U16 offph;
                     grp->ipae4 &= ~IPA_SETADAPTERPARMS;
                     grp->ipae6 &= ~IPA_SETADAPTERPARMS;
 
-                    /* Disable the TUN or TAP interface */
-                    VERIFY( qeth_disable_interface( dev, grp ) == 0);
+                    /* Disable the TUN or TAP interface, unless another */
+                    /* data path still uses it.                         */
+                    if (dp)
+                        dp->started = 0;
+                    if (!dp_any_started( grp ))
+                        VERIFY( qeth_disable_interface( dev, grp ) == 0);
+                    else
+                        dp_trace( dev, "DP STOPLAN: data device %04X stopped, TUN stays up",
+                            dp ? dp->ddev : 0xFFFF );
                 }
                 /* end case IPA_CMD_STOPLAN:  0x02 */
                 break;
@@ -2939,6 +3124,27 @@ U16 reqtype;
     /*  that the port number is zero. The check probably should be removed.   */
 
     FETCH_HW(reqtype, iea->type);
+
+    if (QETH_MULTI_DP( dev ))
+    {
+        /* List the data devices the request names */
+        char  list[128] = "";
+        char  one[8];
+        BYTE* p   = (BYTE*)&iea->data;
+        BYTE* end = (BYTE*)iea + ieasize;
+        int   n;
+        U16   ddev;
+
+        for (n = 0; n < iea->datapath && p + 4 <= end; n++, p += 4)
+        {
+            FETCH_HW( ddev, p );
+            MSGBUF( one, " %04X", ddev );
+            STRLCAT( list, one );
+        }
+        dp_trace( dev, "DP IDX ACTIVATE type %04X, port %02X, %d data path(s):%s",
+            reqtype, iea->port, iea->datapath, list );
+    }
+
     switch(reqtype) {
 
     case IDX_ACT_TYPE_READ:
@@ -3230,7 +3436,7 @@ static QRC Return_SBALE_ERROR( QRC qrc, DEVBLK* dev, QDIO_SBAL* sbal, BYTE sbalk
 /* Helper macro to check for logically last SBALE    (O/P only)      */
 /*-------------------------------------------------------------------*/
 #define WR_LOGICALLY_LAST_SBALE( _flag0 )                           \
-    LOGICALLY_LAST_SBALE( (_flag0), grp->wrpack )
+    LOGICALLY_LAST_SBALE( (_flag0), DDS(dev)->wrpack )
 
 
 /*-------------------------------------------------------------------*/
@@ -3364,6 +3570,52 @@ static QRC read_packet( DEVBLK* dev, OSA_GRP *grp )
 
     PTT_QETH_TRACE( "rdpack exit", dev->bufsize, dev->buflen, QRC_SUCCESS );
     return QRC_SUCCESS;
+}
+
+
+/*-------------------------------------------------------------------*/
+/* Read the waiting TUN packets and pass each one to the data device */
+/* for its protocol (groups with several data devices, Layer 3 TUN). */
+/*-------------------------------------------------------------------*/
+static void dp_dispatch( DEVBLK* dev, OSA_GRP* grp )
+{
+    OSA_BHR* bhr;
+    int      n, len;
+    U16      u;
+
+    for (n = 0; n < 64; n++)        /* (then let the loop go round) */
+    {
+        if (read_packet( dev, grp ) != QRC_SUCCESS)
+            break;
+
+        /* The IP packet's own length: drop it if the read was short, */
+        /* ignore anything that trails it.                            */
+        switch (dev->buf[0] >> 4)
+        {
+        case 4:
+            if (dev->buflen < (int)sizeof(IP4FRM))
+                continue;
+            FETCH_HW( u, ((IP4FRM*)dev->buf)->hwTotalLength );
+            len = u;
+            break;
+        case 6:
+            if (dev->buflen < (int)sizeof(IP6FRM))
+                continue;
+            FETCH_HW( u, ((IP6FRM*)dev->buf)->bPayloadLength );
+            len = (int)sizeof(IP6FRM) + u;
+            break;
+        default:
+            continue;               /* neither IPv4 nor IPv6         */
+        }
+        if (len > dev->buflen)
+            continue;
+
+        if (!(bhr = alloc_buffer( dev, len )))
+            break;
+        bhr->datalen = len;
+        memcpy( (BYTE*)bhr + SizeBHR, dev->buf, len );
+        dp_queue_packet( dev, grp, bhr );
+    }
 }
 
 
@@ -3719,7 +3971,7 @@ static QRC copy_storage_fragments( DEVBLK* dev, OSA_GRP *grp,
             if (sbal->sbale[*sb].flags[3] & SBALE_FLAG3_PCI_REQ)
             {
                 SET_DSCI(dev,DSCI_IOCOMP);
-                grp->oqPCI = TRUE;
+                DDS(dev)->oqPCI = TRUE;
             }
 
             /* Retrieve the next storage block entry */
@@ -3919,7 +4171,7 @@ static QRC read_L2_packets( DEVBLK* dev, OSA_GRP *grp,
                                       (BYTE*) &o2hdr, sizeof( o2hdr ),
                                       dev->buf, dev->buflen );
     }
-    while (qrc >= 0 && grp->rdpack && more_packets( dev ) && ++sb < QMAXSTBK);
+    while (qrc >= 0 && DDS(dev)->rdpack && more_packets( dev ) && ++sb < QMAXSTBK);
 
     /* Mark end of buffer */
     if (sb >= QMAXSTBK) sb--;
@@ -4107,7 +4359,7 @@ static QRC read_L3_packets( DEVBLK* dev, OSA_GRP *grp,
                                       (BYTE*) &o3hdr, sizeof( o3hdr ),
                                       dev->buf, dev->buflen );
     }
-    while (qrc >= 0 && grp->rdpack && more_packets( dev ) && ++sb < QMAXSTBK);
+    while (qrc >= 0 && DDS(dev)->rdpack && more_packets( dev ) && ++sb < QMAXSTBK);
 
     /* Mark end of buffer */
     if (sb >= QMAXSTBK) sb--;
@@ -4138,7 +4390,7 @@ static QRC read_l3r_buffers( DEVBLK* dev, OSA_GRP *grp,
     do
     {
         /* Remove layer 3 response buffer from chain. */
-        bhr = remove_buffer_from_chain( &grp->l3r );
+        bhr = remove_buffer_from_chain( &DDS(dev)->l3r );
         if (!bhr) return QRC_EPKEOF;
 
         /* Point to response data and get its length. */
@@ -4207,7 +4459,7 @@ static QRC read_l3r_buffers( DEVBLK* dev, OSA_GRP *grp,
         if (bhr->content) free( bhr->content );
         free( bhr );
     }
-    while (qrc >= 0 && grp->rdpack && grp->l3r.firstbhr && ++sb < QMAXSTBK);
+    while (qrc >= 0 && DDS(dev)->rdpack && DDS(dev)->l3r.firstbhr && ++sb < QMAXSTBK);
 
     /* Mark end of buffer */
     if (sb >= QMAXSTBK) sb--;
@@ -4625,8 +4877,10 @@ int did_read = 0;                       /* Indicates some data read  */
 
                         if (grp->l3)
                         {
-                            if (grp->l3r.firstbhr)
+                            if (DDS(dev)->l3r.firstbhr)
                                 qrc = read_l3r_buffers( dev, grp, sbal, sk );
+                            else if (DP_DISPATCH( dev, grp ))
+                                qrc = QRC_EPKEOF;   /* (see dp_dispatch) */
                             else
                                 qrc = read_L3_packets( dev, grp, sbal, sk );
                         }
@@ -4642,7 +4896,7 @@ int did_read = 0;                       /* Indicates some data read  */
                             slsb->slsbe[bn] = SLSBE_INPUT_COMPLETED;
                             ARCH_DEP( or_dev_4K_storage_key )( dev, dev->qdio.i_slsbla[qn], (STORKEY_REF | STORKEY_CHANGE) );
                             SET_DSCI(dev,DSCI_IOCOMP);
-                            grp->iqPCI = TRUE;
+                            DDS(dev)->iqPCI = TRUE;
                             PTT_QETH_TRACE( "prinq OK", qn,bn,qrc );
                             return;
                         }
@@ -4663,7 +4917,7 @@ int did_read = 0;                       /* Indicates some data read  */
                         slsb->slsbe[bn] = SLSBE_ERROR;
                         ARCH_DEP( or_dev_4K_storage_key )( dev, dev->qdio.i_slsbla[qn], (STORKEY_REF | STORKEY_CHANGE) );
                         SET_ALSI(dev,ALSI_ERROR);
-                        grp->iqPCI = TRUE;
+                        DDS(dev)->iqPCI = TRUE;
                         PTT_QETH_TRACE( "*prcinq ERR", qn,bn,qrc );
                         return;
                     }
@@ -4694,7 +4948,13 @@ int did_read = 0;                       /* Indicates some data read  */
        and again, because its 'select' function still indicates
        that the socket still has unread data waiting to be read.
     */
-    if (!did_read && more_packets( dev ))
+    if (!did_read && DP_DISPATCH( dev, grp ))
+    {
+        /* Our packets wait on our chain (see dp_dispatch), and the */
+        /* TUN is not ours to read here.                            */
+        DDS(dev)->iqPCI = TRUE;
+    }
+    else if (!did_read && more_packets( dev ))
     {
         char buff[4096];
         int packet_len = TUNTAP_Read( grp->ttfd, buff, sizeof( buff ));
@@ -4711,7 +4971,7 @@ int did_read = 0;                       /* Indicates some data read  */
         }
         /* No available/empty Input Queues were to be found */
         /* Wake up the program so it can process its queues */
-        grp->iqPCI = TRUE;
+        DDS(dev)->iqPCI = TRUE;
     }
 
     PTT_QETH_TRACE( "prinq exit", 0,0,0 );
@@ -4792,7 +5052,7 @@ int found_buff = 0;                     /* Found primed O/P buffer   */
                     {
                         slsb->slsbe[bn] = SLSBE_ERROR;
                         SET_ALSI(dev,ALSI_ERROR);
-                        grp->oqPCI = TRUE;
+                        DDS(dev)->oqPCI = TRUE;
                         PTT_QETH_TRACE( "*proutq ERR", qn,bn,qrc );
                         return;
                     }
@@ -4882,8 +5142,10 @@ static void qeth_halt_data_device( DEVBLK* dev, OSA_GRP* grp )
                 memset(&pime, 0, sizeof(OSA_PIME));
                 pime.length = 2;
                 pime.signal = QDSIG_HALT;
-                VERIFY( qeth_write_pipe( grp->ppfd[1], &pime ) == 2);
-                wait_condition( &grp->q_hdata_cond, &grp->qlock );
+                VERIFY( qeth_write_pipe( DDS(dev)->ppfd[1], &pime ) == 2);
+                /* (Other data devices' halts signal this too) */
+                do wait_condition( &grp->q_hdata_cond, &grp->qlock );
+                while (dev->qdio.acqstate == ACQ_STATE_ACTIVE);
                 dev->scsw.flag2 &= ~SCSW2_Q;
 #if defined( OPTION_W32_CTCI )
                 /* If the interface is still enabled/up we need to */
@@ -5126,8 +5388,10 @@ U32 mask4;
         initialize_lock( &TokenLock );
     }
 
-//  if (dev->numconfdev > groupsize)
-//      groupsize = dev->numconfdev;
+    /* A statement naming more than three devices, e.g. 0400-0403, */
+    /* defines one group with more than one data device.            */
+    if (dev->totconfdev > groupsize)
+        groupsize = min( dev->totconfdev, OSA_MAX_GROUP_SIZE );
 
     if (!dev->group)
     {
@@ -5174,9 +5438,6 @@ U32 mask4;
             MSGBUF( buf,    "&grp->idx.lockbhr %1d:%04X", LCSS_DEVNUM );
             set_lock_name(   &grp->idx.lockbhr, buf );
 
-            initialize_lock( &grp->l3r.lockbhr );
-            MSGBUF( buf,    "&grp->l3r.lockbhr %1d:%04X", LCSS_DEVNUM );
-            set_lock_name(   &grp->l3r.lockbhr, buf );
 
             obtain_lock( &TokenLock );                        // Obtain the tokens lock
             STORE_FW( grp->htissue, uTokenIssuerRm );         // Get the token
@@ -5191,15 +5452,25 @@ U32 mask4;
 //          uTokenUlpConnection += INCREMENT_TOKEN;           // Increment the token
             release_lock( &TokenLock );                       // Release the tokens lock
 
-            /* Create ACTIVATE QUEUES signalling pipe */
+            /* Any member can become a data device: each gets its own */
+            /* input buffer chain and ACTIVATE QUEUES signalling pipe. */
             /* Check your return codes, Jan. */
 
-            VERIFY( !create_pipe( grp->ppfd ));
+            for (i = 0; i < groupsize; i++)
+            {
+                OSA_DDS* dds = &grp->dds[i];
 
-            /* Set NON-Blocking mode (i.e. disable blocking mode) */
+                initialize_lock( &dds->l3r.lockbhr );
+                MSGBUF( buf,    "&grp->dds[%d].l3r.lockbhr %1d:%04X", i, LCSS_DEVNUM );
+                set_lock_name(   &dds->l3r.lockbhr, buf );
 
-            VERIFY( socket_set_blocking_mode( grp->ppfd[0], 0 ) == 0);
-            VERIFY( socket_set_blocking_mode( grp->ppfd[1], 0 ) == 0);
+                VERIFY( !create_pipe( dds->ppfd ));
+
+                /* Set NON-Blocking mode (i.e. disable blocking mode) */
+
+                VERIFY( socket_set_blocking_mode( dds->ppfd[0], 0 ) == 0);
+                VERIFY( socket_set_blocking_mode( dds->ppfd[1], 0 ) == 0);
+            }
 
             /* Set defaults */
 
@@ -5519,8 +5790,15 @@ U32 mask4;
             else if (grp->ttipaddr6)
             {
 #if defined( HAVE_NET_IF_UTUN_H )
-                // HHC05113 "%1d:%04X %s: Option proxy: macOS cannot publish the guest's IPv6 addresses on %s; IPv4 only"
-                WRMSG( HHC05113, "W", LCSS_DEVNUM, dev->typname, grp->ttproxy );
+                /* With a prefix (e.g. /64) the guest's IPv6 addresses  */
+                /* are in a routed prefix of their own and need no      */
+                /* publishing. Without one, the guest is presumably in  */
+                /* the LAN's prefix, which macOS cannot proxy.          */
+                if (!grp->ttpfxlen6 || atoi( grp->ttpfxlen6 ) == 128)
+                {
+                    // HHC05113 "%1d:%04X %s: Option proxy: macOS cannot publish the guest's IPv6 addresses on %s; IPv4 only"
+                    WRMSG( HHC05113, "W", LCSS_DEVNUM, dev->typname, grp->ttproxy );
+                }
 #else
                 /* Linux answers for published IPv6 addresses only   */
                 /* with proxy_ndp set on the interface.              */
@@ -5841,10 +6119,13 @@ OSA_GRP *grp = (OSA_GRP*)(group ? group->grp_data : NULL);
         PTT_QETH_TRACE( "af clos ttfd", 0,0,0 );
 
         PTT_QETH_TRACE( "b4 clos pipe", 0,0,0 );
-        if(grp->ppfd[0])
-            close_pipe(grp->ppfd[0]);
-        if(grp->ppfd[1])
-            close_pipe(grp->ppfd[1]);
+        for (i=0; i < group->members; i++)
+        {
+            if(grp->dds[i].ppfd[0])
+                close_pipe(grp->dds[i].ppfd[0]);
+            if(grp->dds[i].ppfd[1])
+                close_pipe(grp->dds[i].ppfd[1]);
+        }
         PTT_QETH_TRACE( "af clos pipe", 0,0,0 );
 
         PTT_QETH_TRACE( "b4 clos othr", 0,0,0 );
@@ -5880,6 +6161,8 @@ OSA_GRP *grp = (OSA_GRP*)(group ? group->grp_data : NULL);
 
         PTT_QETH_TRACE( "b4 clos fbuf", 0,0,0 );
         remove_and_free_any_buffers_on_chain( &grp->idx );
+        for (i=0; i < group->members; i++)
+            remove_and_free_any_buffers_on_chain( &grp->dds[i].l3r );
         PTT_QETH_TRACE( "af clos fbuf", 0,0,0 );
 
         destroy_condition( &grp->q_idxrt_cond );
@@ -5888,7 +6171,8 @@ OSA_GRP *grp = (OSA_GRP*)(group ? group->grp_data : NULL);
 
         destroy_lock( &grp->qlock );
         destroy_lock( &grp->idx.lockbhr );
-        destroy_lock( &grp->l3r.lockbhr );
+        for (i=0; i < group->members; i++)
+            destroy_lock( &grp->dds[i].l3r.lockbhr );
 
         PTT_QETH_TRACE( "b4 clos fgrp", 0,0,0 );
         free( group->grp_data );
@@ -6551,6 +6835,10 @@ U32 num;                                /* Number of bytes to move   */
             PTT_QETH_TRACE( "*eq exit", *unitstat, dev->sense[0], accerr );
         }
 
+        dp_trace( dev, "DP Establish Queues: member %d, %d input, %d output queue(s)%s",
+            dev->member, dev->qdio.i_qcnt, dev->qdio.o_qcnt,
+            accerr ? ", rejected" : "" );
+
         DBGTRC( dev, "Establish Queues: Exit");
         break;
     }
@@ -6567,6 +6855,7 @@ U32 num;                                /* Number of bytes to move   */
     int rc=0;                               /* select rc (0=timeout) */
     OSA_PIME pime;                          /* thread pipe signal    */
     U32 qmask;
+    int reader;                             /* we read the TUN       */
 
         /*
         ** PROGRAMMING NOTE: we use a relatively short timeout value
@@ -6574,8 +6863,23 @@ U32 num;                                /* Number of bytes to move   */
         ** guest readying (priming) additional output buffers in its
         ** existing Output Queue(s) because a SIGA-w is not required.
         */
+        /* The first data device to get here reads the TUN; with   */
+        /* several data devices it passes each packet on to the one */
+        /* for its protocol (see dp_dispatch). When it stops, the   */
+        /* next data device round its loop takes over.              */
+        obtain_lock( &grp->qlock );
+        {
+            if (!grp->dpdev)
+                grp->dpdev = dev;
+        }
+        release_lock( &grp->qlock );
+
         dev->scsw.flag2 |= SCSW2_Q;         /* Indicate QDIO active  */
         dev->qtype = QTYPE_DATA;            /* Identify ourselves    */
+
+        dp_trace( dev, "DP Activate Queues: member %d, iqm=%8.8x oqm=%8.8x%s",
+            dev->member, dev->qdio.i_qmask, dev->qdio.o_qmask,
+            grp->dpdev == dev ? ", reads the TUN" : "" );
 
         DBGTRC( dev, "Activate Queues: Entry iqm=%8.8x oqm=%8.8x",dev->qdio.i_qmask, dev->qdio.o_qmask);
         PTT_QETH_TRACE( "actq entr", 0,0,0 );
@@ -6590,6 +6894,22 @@ U32 num;                                /* Number of bytes to move   */
         /* Loop until halt signal is received via notification pipe */
         while (1)
         {
+            /* Take over reading the TUN if no data device does */
+            if (!grp->dpdev)
+            {
+                obtain_lock( &grp->qlock );
+                {
+                    if (!grp->dpdev)
+                    {
+                        grp->dpdev = dev;
+                        dp_trace( dev, "DP Activate Queues: member %d now reads the TUN",
+                            dev->member );
+                    }
+                }
+                release_lock( &grp->qlock );
+            }
+            reader = (grp->dpdev == dev);
+
             /* Prepare to wait for pipe signal or additional packets */
             FD_ZERO( &readset );
 
@@ -6603,18 +6923,18 @@ U32 num;                                /* Number of bytes to move   */
             // for WIndows to prevent a "HHC90000D mixed set(s)" error.
 #if defined( OPTION_W32_CTCI )
             fd = -1;
-            if (socket_is_socket( grp->ppfd[0] ))
+            if (socket_is_socket( DDS(dev)->ppfd[0] ))
             {
-                FD_SET( grp->ppfd[0], &readset );
-                fd = grp->ppfd[0];
+                FD_SET( DDS(dev)->ppfd[0], &readset );
+                fd = DDS(dev)->ppfd[0];
 
-                if (socket_is_socket( grp->ttfd ))
+                if (reader && socket_is_socket( grp->ttfd ))
                 {
                     FD_SET( grp->ttfd, &readset );
                     fd = max( fd, grp->ttfd );
                 }
             }
-            else if (socket_is_socket( grp->ttfd ))
+            else if (reader && socket_is_socket( grp->ttfd ))
             {
                 FD_SET( grp->ttfd, &readset );
                 fd = grp->ttfd;
@@ -6626,11 +6946,11 @@ U32 num;                                /* Number of bytes to move   */
                 continue;
             }
 #else // Linux: always do 'qeth_select' on both file descriptors
-            FD_SET( grp->ppfd[0], &readset );
-            fd = grp->ppfd[0];
+            FD_SET( DDS(dev)->ppfd[0], &readset );
+            fd = DDS(dev)->ppfd[0];
 
             /* Ensure TunTap descriptor is valid (i.e, created without error) */
-            if ( grp->ttfd >= 0 )
+            if ( reader && grp->ttfd >= 0 )
             {
                 FD_SET( grp->ttfd, &readset );
                 fd = max( fd, grp->ttfd );
@@ -6642,12 +6962,12 @@ U32 num;                                /* Number of bytes to move   */
             tv.tv_usec = OSA_TIMEOUTUS;     /* Select timeout usecs  */
             rc = qeth_select( fd+1, &readset, &tv );
             /* Read pipe signal if one was sent */
-            if (unlikely( rc && FD_ISSET( grp->ppfd[0], &readset )))
+            if (unlikely( rc && FD_ISSET( DDS(dev)->ppfd[0], &readset )))
             {
                 memset(&pime, 0, sizeof(OSA_PIME));
                 pime.length = (2 * sizeof(OSA_PIME));
                 pime.signal = QDSIG_RESET;
-                VERIFY( qeth_read_pipe( grp->ppfd[0], &pime ) == pime.length);
+                VERIFY( qeth_read_pipe( DDS(dev)->ppfd[0], &pime ) == pime.length);
 
                 if (QDSIG_HALT == pime.signal || grp->debugmask & DBGQETHQUEUES)
                     DBGTRC( dev, "Activate Queues: %s received", qsig2str( pime.signal ));
@@ -6661,19 +6981,19 @@ U32 num;                                /* Number of bytes to move   */
                 switch (pime.signal)
                 {
                 case QDSIG_READ:
-                    grp->rdpack = 0;
+                    DDS(dev)->rdpack = 0;
                     dev->qdio.i_qsiga |= qmask;
                     break;
                 case QDSIG_RDMULT:
-                    grp->rdpack = 1;
+                    DDS(dev)->rdpack = 1;
                     dev->qdio.i_qsiga |= qmask;
                     break;
                 case QDSIG_WRIT:
-                    grp->wrpack = 0;
+                    DDS(dev)->wrpack = 0;
                     dev->qdio.o_qsiga |= qmask;
                     break;
                 case QDSIG_WRMULT:
-                    grp->wrpack = 1;
+                    DDS(dev)->wrpack = 1;
                     dev->qdio.o_qsiga |= qmask;
                     break;
                 case QDSIG_WAKEUP:
@@ -6694,12 +7014,22 @@ U32 num;                                /* Number of bytes to move   */
 
 #if defined( QETH_IPV6_RA )
             /* Send an unsolicited IPv6 Router Advertisement when due */
-            if (grp->l3 && !grp->l2tap)
+            /* (with several data devices, the one that reads the TUN */
+            /* sends it, on to the data device for IPv6)              */
+            if (grp->l3 && !grp->l2tap && (reader || !QETH_MULTI_DP( dev )))
                 qeth_ra_timer( dev, grp );
 #endif
 
+            /* With several data devices, pass the TUN's packets on to */
+            /* the data device for their protocol, ourselves included  */
+            if (DP_DISPATCH( dev, grp ) && reader && rc
+                && grp->ttfd >= 0 && FD_ISSET( grp->ttfd, &readset ))
+                dp_dispatch( dev, grp );
+
             /* Check if any new packets have arrived */
-            if ((rc && grp->ttfd >= 0 && FD_ISSET( grp->ttfd, &readset )) || grp->l3r.firstbhr)
+            if ((!DP_DISPATCH( dev, grp ) && rc && reader
+                 && grp->ttfd >= 0 && FD_ISSET( grp->ttfd, &readset ))
+                || DDS(dev)->l3r.firstbhr)
             {
                 /* Process packets if Queue is available */
                 if (likely( dev->qdio.i_qmask ))
@@ -6707,12 +7037,18 @@ U32 num;                                /* Number of bytes to move   */
                     process_input_queues( dev );
 
                     /* Present "input available" interrupt if needed */
-                    if (grp->iqPCI)
+                    if (DDS(dev)->iqPCI)
                     {
                         PTT_QETH_TRACE( "actq iqPCI", 0,0,0 );
-                        grp->iqPCI = FALSE;
+                        DDS(dev)->iqPCI = FALSE;
                         raise_adapter_interrupt( dev );
                     }
+                }
+                else if (DP_DISPATCH( dev, grp ))
+                {
+                    /* (no I/P queues? VERY unlikely!) */
+                    remove_and_free_any_buffers_on_chain( &DDS(dev)->l3r );
+                    dev->qdio.dropcnt++;
                 }
                 else /* (no I/P queues? VERY unlikely!) */
                 {
@@ -6741,10 +7077,10 @@ U32 num;                                /* Number of bytes to move   */
                 process_output_queues( dev );
 
                 /* Present "output processed" interrupt if needed */
-                if (grp->oqPCI)
+                if (DDS(dev)->oqPCI)
                 {
                     PTT_QETH_TRACE( "actq oqPCI", 0,0,0 );
-                    grp->oqPCI = FALSE;
+                    DDS(dev)->oqPCI = FALSE;
                     raise_adapter_interrupt( dev );
                 }
             }
@@ -6753,6 +7089,15 @@ U32 num;                                /* Number of bytes to move   */
 
         /* Indicate ACTIVATE QUEUES is now INactive (NOT looping) */
         dev->qdio.acqstate = ACQ_STATE_INACTIVE;
+
+        /* Give up the TUN */
+        obtain_lock( &grp->qlock );
+        {
+            if (grp->dpdev == dev)
+                grp->dpdev = NULL;
+        }
+        release_lock( &grp->qlock );
+        dp_trace( dev, "DP Activate Queues: member %d, exit", dev->member );
 //      DBGTRC( dev, "Activate Queues: Become Inactive");
 
         /* Acknowledge halt signal (how else could we reach here?) */
@@ -6866,7 +7211,7 @@ int rc = 0;
         pime.data.qmask = qmask;
         if (grp->debugmask & DBGQETHSIGA)
             DBGTRC( dev, "SIGA-r: sending %s", qsig2str( pime.signal ));
-        VERIFY( qeth_write_pipe( grp->ppfd[1], &pime ) == 6);
+        VERIFY( qeth_write_pipe( DDS(dev)->ppfd[1], &pime ) == 6);
     }
 
     PTT_QETH_TRACE( "af SIGA-r", qmask, dev->qdio.i_qmask, dev->devnum );
@@ -6897,7 +7242,7 @@ OSA_PIME pime;
     pime.data.qmask = qmask;
     if (grp->debugmask & DBGQETHSIGA)
         DBGTRC( dev, "SIGA-o: sending %s", qsig2str( pime.signal ));
-    VERIFY( qeth_write_pipe( grp->ppfd[1], &pime ) == 6);
+    VERIFY( qeth_write_pipe( DDS(dev)->ppfd[1], &pime ) == 6);
 
     return 0;
 }
@@ -7061,6 +7406,8 @@ U16 uLength4;
     rsp_rrh->proto = PROTOCOL_UNKNOWN;
     STORE_HW( rsp_rrh->numph, 1 );
 //  STORE_FW( rsp_rrh->seqnum, ++grp->seqnumis );
+    grp->seqnumcm = 0;          /* A new CM connection: its ULP     */
+                                /* responses are numbered from 1    */
     STORE_HW( rsp_rrh->offph, SIZE_RRH_1 );
     STORE_HW( rsp_rrh->lenfida, (U16)uLength3 );
     STORE_F3( rsp_rrh->lenalda, uLength3 );
@@ -7563,6 +7910,34 @@ U16 uLength4;
     release_lock( &TokenLock );                       // Release the tokens lock
     memcpy( rsp_pus_08->vc.pus_08.token, grp->htulpconn, MPC_TOKEN_LENGTH );
 
+    /* Remember this data path's tokens, replacing any earlier set   */
+    /* up for the same data device.                                  */
+    {
+        U16 ddev;
+        int i;
+
+        FETCH_HW( ddev, req_pus_0B->vc.pus_0B.ddev );
+        for (i = 0; i < grp->ndpath && grp->dpath[i].ddev != ddev; i++);
+        if (i < OSA_MAX_DATAPATHS)
+        {
+            grp->dpath[i].ddev = ddev;
+            memcpy( grp->dpath[i].htulpconn, grp->htulpconn, MPC_TOKEN_LENGTH );
+            memcpy( grp->dpath[i].gtulpconn, grp->gtulpconn, MPC_TOKEN_LENGTH );
+            grp->dpath[i].started = 0;      /* (until its STARTLAN) */
+            if (i == grp->ndpath)
+            {
+                grp->dpath[i].proto = 0;    /* (its IPA cmds tell)  */
+                grp->ndpath++;
+            }
+        }
+
+        dp_trace( dev, "DP ULP_SETUP: data device %04X (CUA %02X UA %02X),"
+            " guest token %08X, host token %08X, data path %d of %d",
+            ddev, req_pus_0B->vc.pus_0B.ddcua, req_pus_0B->vc.pus_0B.ddua,
+            dp_token( grp->gtulpconn ), dp_token( grp->htulpconn ),
+            i + 1, grp->ndpath );
+    }
+
     // Prepare third MPC_PUS
     STORE_HW( rsp_pus_07->length, SIZE_PUS_07 );
     rsp_pus_07->what = PUS_WHAT_04;
@@ -7601,7 +7976,6 @@ U32 uLength3;
 U16 uLength4;
 
     UNREFERENCED(req_rrh);
-    UNREFERENCED(req_puk);
 
     /* Display the request MPC_TH etc., maybe. */
     DBGUPD( dev, 1, req_th, 0, FROM_GUEST, "%s: Request", dev->dev_data );
@@ -7662,7 +8036,21 @@ U16 uLength4;
     rsp_pus_04->what = PUS_WHAT_04;
     rsp_pus_04->type = PUS_TYPE_04;
     rsp_pus_04->vc.pus_04.tokenx5 = MPC_TOKEN_X5;
-    memcpy( rsp_pus_04->vc.pus_04.token, grp->gtulpconn, MPC_TOKEN_LENGTH );
+
+    /* The request names the data path by our ULP connection token; */
+    /* the response must carry the guest's token for that same path. */
+    {
+        MPC_PUS*   req_pus_04 = mpc_point_pus( dev, req_puk, PUS_TYPE_04 );
+        OSA_DPATH* dp = req_pus_04 ? dp_find( grp, req_pus_04->vc.pus_04.token ) : NULL;
+
+        memcpy( rsp_pus_04->vc.pus_04.token, dp ? dp->gtulpconn : grp->gtulpconn,
+                MPC_TOKEN_LENGTH );
+
+        dp_trace( dev, "DP ULP_ACTIVE: host token %08X: data device %04X, guest token %08X",
+            req_pus_04 ? dp_token( req_pus_04->vc.pus_04.token ) : 0,
+            dp ? dp->ddev : 0xFFFF,
+            dp_token( rsp_pus_04->vc.pus_04.token ));
+    }
 
     return rsp_bhr;
 }
@@ -8206,7 +8594,6 @@ static void queue_icmpv6_to_guest( DEVBLK* dev, OSA_GRP* grp,
 {
     OSA_BHR*  bhr;
     IP6FRM*   ip6;
-    OSA_PIME  pime;
     int       pktlen = (int)sizeof(IP6FRM) + icmplen;
 
     /* (+8: calculate_icmpv6_checksum may read one byte beyond) */
@@ -8224,13 +8611,9 @@ static void queue_icmpv6_to_guest( DEVBLK* dev, OSA_GRP* grp,
     memcpy( ip6->bPayload, icmp, icmplen );
     calculate_icmpv6_checksum( ip6, ip6->bPayload, icmplen );
 
-    add_buffer_to_chain( &grp->l3r, bhr );
-
-    /* Wake up the ACTIVATE QUEUES loop to pass it on to the guest */
-    memset( &pime, 0, sizeof(OSA_PIME) );
-    pime.length = 2;
-    pime.signal = QDSIG_WAKEUP;
-    VERIFY( qeth_write_pipe( grp->ppfd[1], &pime ) == 2 );
+    /* Pass it on to the guest (with several data devices: on the */
+    /* one for IPv6)                                               */
+    dp_queue_packet( dev, grp, bhr );
 }
 
 /*-------------------------------------------------------------------*/

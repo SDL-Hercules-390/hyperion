@@ -3819,6 +3819,30 @@ FISH TEST...
             <code>0600<b>.3</b> &nbsp; QETH &nbsp;<i>[arguments...]</i></code>
             </blockquote>
 
+        A QETH group can also have more than three devices, up to eight:
+        the read device, the write device and up to six data devices,
+        all defined in one statement:
+
+            <blockquote>
+            <code>0600<b>.4</b> &nbsp; QETH &nbsp;<i>[arguments...]</i></code><br>
+            <code>0600<b>-0603</b> &nbsp; QETH &nbsp;<i>[arguments...]</i></code>
+            </blockquote>
+
+        z/OS needs this to run an IPv4 (<code>IPAQENET</code>) and an IPv6
+        (<code>IPAQENET6</code>) interface on the same OSA: each interface
+        uses a data device of its own, from the <code>DATAPATH</code> list
+        of the TRLE. With the default (Layer&nbsp;3 TUN) transport, Hercules
+        delivers the inbound IPv4 packets to the data device of the interface
+        that started IPv4, and the IPv6 packets to the one that started
+        IPv6. See
+        <a href="herctcp.html#zosdual">z/OS dual stack on one QETH</a>.
+        Guests that use only one data device (such as z/VM and Linux) work
+        unchanged with such a group.
+
+        </p>
+
+        <p>
+
         You may also optionally use <code>OSA</code> or <code>OSD</code>
         as the device/emulation type instead of <code>QETH</code> if desired:
 
@@ -3850,11 +3874,10 @@ FISH TEST...
         <i>
         <b>Please also note</b> that the QETH (OSA) device is still considered to be an experimental
         driver still under development. Not all of the features or functionality
-        that real OSA devices have are currently supported. For example, the
-        current implementation only supports three devices: the read device,
-        the write device and the datapath device. Real OSA devices support
-        multiple datapath devices. Support for this feature is planned, but is
-        not yet implemented. Regardless, QETH (OSA) device support appears to be stable
+        that real OSA devices have are currently supported. For example,
+        several data devices are only used to separate IPv4 and IPv6 traffic
+        (one data device per interface, as z/OS uses them), not for traffic
+        priorities. Regardless, QETH (OSA) device support appears to be stable
         and has been working fine without any problems for several years now.
         </i>
 
@@ -4117,8 +4140,10 @@ FISH TEST...
                     Hercules warns with message HHC05114W when it is 0.
                     macOS cannot publish IPv6 addresses that are routed into
                     a utun, so there the guest's IPv6 addresses need a prefix
-                    of their own that the LAN's router routes to the host
-                    (message HHC05113W). See
+                    of their own that the LAN's router routes to the host,
+                    given as the prefix of <code>ipaddr6</code>. Hercules
+                    warns with message HHC05113W when <code>ipaddr6</code>
+                    has no prefix. See
                     <a href="herctcp.html#ipv6lan">The guest in the host's LAN</a>.
                     <p>
 

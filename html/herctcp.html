@@ -615,8 +615,13 @@ The host (Linux), one QETH for IPv4 and IPv6 (e.g. z/VM):
 <pre>
 0E20-0E22  QETH  ipaddr 192.168.1.24  ipaddr6 2001:db8:0:1::1024  proxy br0
 </pre>
-or, for a guest with separate OSAs for IPv4 and IPv6 (e.g. a z/OS
-<code>IPAQENET</code> and <code>IPAQENET6</code> interface):
+or, for z/OS with an <code>IPAQENET</code> and an <code>IPAQENET6</code>
+interface, one QETH with two data devices (see
+<a href="#zosdual">z/OS dual stack on one QETH</a>):
+<pre>
+0404-0407  QETH  ipaddr 192.168.1.24  ipaddr6 2001:db8:0:1::1024  proxy br0
+</pre>
+or two QETHs, one for each interface:
 <pre>
 0408-040A  QETH  ipaddr  192.168.1.24        proxy br0
 040C-040E  QETH  ipaddr6 2001:db8:0:1::1024  proxy br0
@@ -651,10 +656,15 @@ net.ipv6.neigh.br0.proxy_delay=0
     for every address it routes through another interface.
 </ul>
 <p>
-On macOS, the same IPv4 QETH with <code>proxy en0</code> publishes the
-guest's IPv4 addresses; the IPv6 QETH keeps a prefix of its own, routed
-to the host by the LAN's router (Hercules then warns with message
-HHC05113W if <code>proxy</code> is given there too).
+On macOS, <code>proxy en0</code> publishes only the guest's IPv4
+addresses.  Its IPv6 addresses keep a prefix of their own, given as the
+prefix of <code>ipaddr6</code> and routed to the host by the LAN's router,
+so one QETH can still carry both, e.g.
+<pre>
+0E20-0E22  QETH  ipaddr 192.168.1.24  ipaddr6 2001:db8:0:6::24/64  proxy en0
+</pre>
+(Hercules warns with message HHC05113W when <code>ipaddr6</code> has no
+prefix there.)
 <p>
 The guest uses its LAN addresses directly, with the LAN's router as its
 IPv4 default gateway, e.g. for z/VM TCP/IP:
@@ -688,6 +698,73 @@ behind (<code>ip neigh show proxy</code>, <code>arp -an</code>) and
 remove them (<code>sudo ip neigh del proxy <em>address</em> dev br0</code>,
 <code>sudo arp -d <em>address</em></code>), or two hosts will answer for
 the same address.
+
+<h3><a name="zosdual">z/OS dual stack on one QETH</a></h3>
+<p>
+z/OS defines IPv4 and IPv6 on an OSA as two interfaces,
+<code>IPAQENET</code> and <code>IPAQENET6</code>, and each of them uses a
+data device of its own: z/OS starts one data path per interface, on the
+next free data device of the TRLE's <code>DATAPATH</code> list.  A QETH
+with three devices has only one data device, so give it four: the read
+device, the write device and two data devices.  Both interfaces share the
+read and write devices, and the TUN or utun interface.  Hercules delivers
+the inbound IPv4 packets to the data device of the interface that started
+IPv4, and the IPv6 packets to the one that started IPv6.
+<p>
+The host (Linux, the guest in the host's LAN, see
+<a href="#ipv6lan">above</a>):
+<pre>
+0404-0407  QETH  ipaddr 192.168.1.24  ipaddr6 2001:db8:0:1::1024  proxy br0
+</pre>
+or (macOS, the guest's IPv6 addresses in a prefix of their own):
+<pre>
+0404-0407  QETH  ipaddr 192.168.1.24  ipaddr6 2001:db8:0:6::24/64  proxy en0
+</pre>
+The four devices must be defined in one statement, as a range
+(<code>0404-0407</code>) or a count (<code>0404.4</code>); a group can
+have up to six data devices.
+<p>
+The TRLE (VTAMLST), with both data devices:
+<pre>
+OSA0404T VBUILD TYPE=TRL
+OSA0404E TRLE  LNCTL=MPC,READ=(0404),WRITE=(0405),                     X
+               DATAPATH=(0406,0407),PORTNAME=OSA0404,                  X
+               MPCLEVEL=QDIO
+</pre>
+The TCP/IP profile, with both interfaces on the same port (the IPv6
+example is the one for Linux; on macOS use an address from
+<code>2001:db8:0:6::/64</code>):
+<pre>
+INTERFACE OSA0404                ; IPv4
+  DEFINE IPAQENET
+  CHPIDTYPE OSD
+  PORTNAME OSA0404
+  IPADDR 192.168.1.231/24
+INTERFACE OSA0404V6              ; IPv6
+  DEFINE IPAQENET6
+  CHPIDTYPE OSD
+  PORTNAME OSA0404
+  IPADDR 2001:db8:0:1::231
+BEGINROUTES
+  ROUTE DEFAULT  192.168.1.1  OSA0404  MTU 1500
+ENDROUTES
+START OSA0404
+START OSA0404V6
+</pre>
+<ul>
+<li>As with z/VM, give the IPv6 address no prefix size; the IPv6 default
+    route comes from the Router Advertisement.
+<li>z/OS takes the data devices in the order of the <code>DATAPATH</code>
+    list, so which interface gets which device depends on the order in
+    which they are started.
+<li>The QETH <code>debugupdown</code> option logs the data paths as z/OS
+    sets them up (message HHC03991I, lines starting with <code>DP</code>),
+    e.g. which data device carries IPv4 and which IPv6.
+</ul>
+<p>
+Two QETHs of three devices each, one per interface, work as well (see
+<a href="#ipv6lan">The guest in the host's LAN</a>), but need a TRLE and
+a TUN or utun interface for each.
 
 <h2>What to do if TUN/TAP doesn't work</h2>
 <p>
