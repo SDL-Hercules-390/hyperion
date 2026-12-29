@@ -1104,6 +1104,7 @@
     <None Include="tests\pfpo.core" />
     <None Include="tests\pfpo.list" />
     <None Include="tests\PFPO.pdf" />
+    <None Include="tests\pfpo-conv.tst" />
     <None Include="tests\pfpo.tst" />
     <None Include="tests\plo-01-extension.asm" />
     <None Include="tests\plo-01-extension.core" />

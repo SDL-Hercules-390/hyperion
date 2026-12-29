@@ -2411,6 +2411,9 @@
     <None Include="tests\PERZAD.tst">
       <Filter>Other Files\tests\scripts\tst</Filter>
     </None>
+    <None Include="tests\pfpo-conv.tst">
+      <Filter>Other Files\tests\scripts\tst</Filter>
+    </None>
     <None Include="tests\pfpo.tst">
       <Filter>Other Files\tests\scripts\tst</Filter>
     </None>
