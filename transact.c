@@ -1042,6 +1042,52 @@ static const int tac2cc[20] =
 };
 #endif /* defined( _FEATURE_073_TRANSACT_EXEC_FACILITY ) */
 
+#if defined( FEATURE_073_TRANSACT_EXEC_FACILITY )
+/*-------------------------------------------------------------------*/
+/*  Main storage address of a TDB at absolute address 'aaddr', or    */
+/*  NULL if it isn't accessible. For a pageable SIE guest (e.g. one  */
+/*  running under z/VM) 'aaddr' is a guest absolute address, which   */
+/*  is a host virtual address (plus the MSO) that must be translated */
+/*  through the SIE host's DAT, just as for any other guest storage  */
+/*  access: the guest's storage isn't contiguous in host storage,    */
+/*  and using the guest absolute address as a host one would store   */
+/*  the TDB into whatever host frame happens to have that address,   */
+/*  e.g. one in use by the host (z/VM CP abend FRE016). The program- */
+/*  interruption TDB (0x1800-0x18FF) lies within one page. (A TBEGIN- */
+/*  specified TDB need only be doubleword aligned; one that crosses a */
+/*  page boundary is still stored as if the pages were contiguous.)   */
+/*-------------------------------------------------------------------*/
+static BYTE* ARCH_DEP( txf_tdb_mainaddr )( REGS* regs, RADR aaddr )
+{
+#if defined( _FEATURE_SIE )
+    if (SIE_MODE( regs ) && !regs->sie_pref)
+    {
+        /* Guest absolute (host virtual) --> host real */
+        if (SIE_TRANSLATE_ADDR( regs->sie_mso + aaddr, USE_PRIMARY_SPACE,
+                                HOSTREGS, ACCTYPE_SIE ))
+            return NULL;
+
+        /* The TDB is stored: not into a write-protected host page */
+        if (HOSTREGS->dat.protect)
+            return NULL;
+
+        /* Host real --> host absolute */
+        aaddr = apply_host_prefixing( HOSTREGS, HOSTREGS->dat.raddr );
+
+        if (aaddr > HOSTREGS->mainlim)
+            return NULL;
+
+        return HOSTREGS->mainstor + aaddr;
+    }
+#endif /* defined( _FEATURE_SIE ) */
+
+    if (aaddr > regs->mainlim)
+        return NULL;
+
+    return regs->mainstor + aaddr;
+}
+#endif /* defined( FEATURE_073_TRANSACT_EXEC_FACILITY ) */
+
 /*-------------------------------------------------------------------*/
 /*                      abort_transaction                            */
 /*-------------------------------------------------------------------*/
@@ -1412,7 +1458,7 @@ int        retry;           /* Actual retry code                     */
     {
         RADR pi_tdba = 0x1800;
         pi_tdba = APPLY_PREFIXING( pi_tdba, regs->PX );
-        pi_tdb = (TDB*)(regs->mainstor + pi_tdba);
+        pi_tdb = (TDB*) ARCH_DEP( txf_tdb_mainaddr )( regs, pi_tdba );
     }
 
     /* TBEGIN-specified TDB? */
@@ -1426,7 +1472,8 @@ int        retry;           /* Actual retry code                     */
         if ((xcode = ARCH_DEP( virt_to_real )( &real_tdb, &stid,
             regs->txf_tdba, regs->txf_tdba_b1, regs, ACCTYPE_WRITE )) == 0)
         {
-            tb_tdb = (TDB*)(regs->mainstor + APPLY_PREFIXING( real_tdb, regs->PX ));
+            tb_tdb = (TDB*) ARCH_DEP( txf_tdb_mainaddr )( regs,
+                                    APPLY_PREFIXING( real_tdb, regs->PX ));
         }
         else
         {
