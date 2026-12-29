@@ -1483,6 +1483,12 @@ struct DEVBLK {                         /* Device configuration block*/
         int     numconfdev;             /* The number of devices
                                            specified on config stmt
                                            or attach command         */
+                                        /* (in fact this device's
+                                           position in it, 1 = first)*/
+        int     totconfdev;             /* The number of devices the
+                                           config stmt or attach
+                                           command names in all
+                                           (0 = unknown)             */
 
         /*  Storage accessible by device                             */
 

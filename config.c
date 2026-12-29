@@ -1307,7 +1307,7 @@ int configure_maxcpu( int maxcpu )
 /*-------------------------------------------------------------------*/
 int attach_device (U16 lcss, U16 devnum, const char *type,
                    int addargc, char *addargv[],
-                   int numconfdev)
+                   int numconfdev, int totconfdev)
 {
 DEVBLK *dev;                            /* -> Device block           */
 int     rc;                             /* Return code               */
@@ -1370,6 +1370,7 @@ int     i;                              /* Loop index                */
 
     /* Set the number of config statement device addresses */
     dev->numconfdev = numconfdev;
+    dev->totconfdev = totconfdev;
 
     /* Call the device handler initialization function */
     rc = (int)(dev->hnd->init)(dev, addargc, addargv);
@@ -2189,7 +2190,7 @@ int parse_and_attach_devices(const char *sdevnum,
                    orig_newargv[j]=newargv[j]=resolve_symbol_string(addargv[j]);
                }
                /* Build the device configuration block */
-               rc=attach_device(dnd.lcss, devnum, sdevtype, addargc, newargv, devnum - da[i].cuu1 + 1);
+               rc=attach_device(dnd.lcss, devnum, sdevtype, addargc, newargv, devnum - da[i].cuu1 + 1, numconfdev);
                for(j=0;j<addargc;j++)
                {
                    free(orig_newargv[j]);
