@@ -7243,7 +7243,8 @@ void cckd_trace( const char* func, int line, DEVBLK* dev, char* fmt, ... )
         CCKD_ITRACE*    itracep;            // (trace table entry ptr)
         struct timeval  timeval;            // (microsecond accuracy)
         time_t          todsecs;            // (#of secs since epoch)
-        char            todwrk[32];         // (work)
+        static time_t   todlast = -1;       // (second of todwrk, protected
+        static char     todwrk[32];         //  by the trace lock)
         char            trcpfx[64];         // "HHHHHHHH @ hh:mm:ss.uuuuuu n:CCUU"
 
         /* Build TID+TOD+CUU trace message prefix string */
@@ -7251,8 +7252,12 @@ void cckd_trace( const char* func, int line, DEVBLK* dev, char* fmt, ... )
         gettimeofday( &timeval, NULL );     // (microsecond accuracy)
 
         todsecs = timeval.tv_sec;
-        STRLCPY( todwrk, ctime( &todsecs ));// "Day Mon dd hh:mm:ss yyyy\n"
-        todwrk[19] = 0;                     // "Day Mon dd hh:mm:ss"
+        if (todsecs != todlast)             // (ctime is slow: it may read
+        {                                   //  /etc/localtime every time)
+            STRLCPY( todwrk, ctime( &todsecs ));// "Day Mon dd hh:mm:ss yyyy\n"
+            todwrk[19] = 0;                 // "Day Mon dd hh:mm:ss"
+            todlast = todsecs;
+        }
 
         MSGBUF( trcpfx,
 
