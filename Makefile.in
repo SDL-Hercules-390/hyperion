@@ -316,7 +316,7 @@ am_libherc_la_OBJECTS = _archdep_templ.lo archlvl.lo assist.lo \
 	hscpufun.lo httpserv.lo ieee.lo impl.lo inline.lo io.lo ipl.lo \
 	loadmem.lo loadparm.lo losc.lo machchk.lo machdep.lo nnpa.lo \
 	opcode.lo panel.lo pfpo.lo plo.lo qdio.lo scedasd.lo \
-	scescsi.lo script.lo service.lo sie.lo skey.lo sr.lo stack.lo \
+	scescsi.lo script.lo service.lo sie.lo skey.lo sortl.lo sr.lo stack.lo \
 	strsignal.lo tcpip.lo timer.lo trace.lo transact.lo vector.lo \
 	vm.lo vmd250.lo vstore.lo x75.lo xstore.lo zvector.lo \
 	zvector2.lo zvector3.lo $(am__objects_1)
@@ -703,7 +703,7 @@ am__depfiles_remade = ./$(DEPDIR)/_archdep_templ.Plo \
 	./$(DEPDIR)/scsitape.Plo ./$(DEPDIR)/scsiutil.Plo \
 	./$(DEPDIR)/service.Plo ./$(DEPDIR)/shared.Plo \
 	./$(DEPDIR)/sie.Plo ./$(DEPDIR)/skey.Plo ./$(DEPDIR)/sllib.Plo \
-	./$(DEPDIR)/sockdev.Plo ./$(DEPDIR)/sr.Plo \
+	./$(DEPDIR)/sockdev.Plo ./$(DEPDIR)/sortl.Plo ./$(DEPDIR)/sr.Plo \
 	./$(DEPDIR)/stack.Plo ./$(DEPDIR)/strsignal.Plo \
 	./$(DEPDIR)/tapeccws.Plo ./$(DEPDIR)/tapecopy-scsiutil.Po \
 	./$(DEPDIR)/tapecopy-tapecopy.Po ./$(DEPDIR)/tapedev.Plo \
@@ -1454,6 +1454,7 @@ libherc_la_SOURCES = \
   service.c          \
   sie.c              \
   skey.c             \
+  sortl.c            \
   sr.c               \
   stack.c            \
   strsignal.c        \
@@ -2635,6 +2636,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/skey.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/sllib.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/sockdev.Plo@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/sortl.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/sr.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/stack.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/strsignal.Plo@am__quote@ # am--include-marker
@@ -3244,6 +3246,7 @@ distclean: distclean-recursive
 	-rm -f ./$(DEPDIR)/skey.Plo
 	-rm -f ./$(DEPDIR)/sllib.Plo
 	-rm -f ./$(DEPDIR)/sockdev.Plo
+	-rm -f ./$(DEPDIR)/sortl.Plo
 	-rm -f ./$(DEPDIR)/sr.Plo
 	-rm -f ./$(DEPDIR)/stack.Plo
 	-rm -f ./$(DEPDIR)/strsignal.Plo
@@ -3487,6 +3490,7 @@ maintainer-clean: maintainer-clean-recursive
 	-rm -f ./$(DEPDIR)/skey.Plo
 	-rm -f ./$(DEPDIR)/sllib.Plo
 	-rm -f ./$(DEPDIR)/sockdev.Plo
+	-rm -f ./$(DEPDIR)/sortl.Plo
 	-rm -f ./$(DEPDIR)/sr.Plo
 	-rm -f ./$(DEPDIR)/stack.Plo
 	-rm -f ./$(DEPDIR)/strsignal.Plo

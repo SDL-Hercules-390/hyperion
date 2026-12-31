@@ -3887,6 +3887,10 @@ DEF_INST(vector_store_byte_reversed_elements);
 DEF_INST(vector_store_elements_reversed);
 #endif
 
+#if defined(FEATURE_150_ENH_SORT_FACILITY)
+DEF_INST(sort_lists);
+#endif
+
 #if defined(FEATURE_152_VECT_PACKDEC_ENH_FACILITY)
 DEF_INST(vector_load_rightmost_with_length_reg);
 DEF_INST(vector_store_rightmost_with_length_reg);

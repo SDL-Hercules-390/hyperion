@@ -1188,6 +1188,10 @@
 							>
 						</File>
 						<File
+							RelativePath=".\sortl.c"
+							>
+						</File>
+						<File
 							RelativePath=".\sr.c"
 							>
 						</File>
@@ -5127,6 +5131,10 @@
 						</File>
 						<File
 							RelativePath=".\tests\skey390z.tst"
+							>
+						</File>
+						<File
+							RelativePath=".\tests\sortl.tst"
 							>
 						</File>
 						<File

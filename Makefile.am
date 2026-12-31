@@ -518,6 +518,7 @@ libherc_la_SOURCES = \
   service.c          \
   sie.c              \
   skey.c             \
+  sortl.c            \
   sr.c               \
   stack.c            \
   strsignal.c        \
