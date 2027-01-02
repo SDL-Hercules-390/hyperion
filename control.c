@@ -674,19 +674,13 @@ CREG    inst_cr;                        /* Instruction CR            */
     /* Update the breaking event address register */
     SET_BEAR_REG( regs, regs->ip - 4 );
 
+    /* The 64-bit addressing mode remains unchanged */
 #if defined( FEATURE_001_ZARCH_INSTALLED_FACILITY )
-    if (regs->psw.amode64 == 0 && (newia & 0x80000000))
-#else
-    if (newia & 0x80000000)
+    if (!regs->psw.amode64)
 #endif
     {
-        regs->psw.amode = 1;
-        regs->psw.AMASK = AMASK31;
-    }
-    else
-    {
-        regs->psw.amode = 0;
-        regs->psw.AMASK = AMASK24;
+        regs->psw.amode = (newia & 0x80000000) ? 1 : 0;
+        regs->psw.AMASK = regs->psw.amode ? AMASK31 : AMASK24;
     }
 
     /* Set mode and branch to address specified by R2 operand */
