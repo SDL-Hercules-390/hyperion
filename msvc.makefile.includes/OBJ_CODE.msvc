@@ -98,6 +98,7 @@ hengine_OBJ = \
     $(O)cpu.obj      \
     $(O)dat.obj      \
     $(O)decimal.obj  \
+    $(O)dfltcc.obj   \
     $(O)dfp.obj      \
     $(O)diagmssf.obj \
     $(O)diagnose.obj \

@@ -904,6 +904,10 @@
 							>
 						</File>
 						<File
+							RelativePath=".\dfltcc.c"
+							>
+						</File>
+						<File
 							RelativePath=".\dfp.c"
 							>
 						</File>
@@ -4939,6 +4943,10 @@
 						</File>
 						<File
 							RelativePath=".\tests\CUSE-02-performance.tst"
+							>
+						</File>
+						<File
+							RelativePath=".\tests\dfltcc.tst"
 							>
 						</File>
 						<File

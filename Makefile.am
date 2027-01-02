@@ -468,6 +468,7 @@ libherc_la_SOURCES = \
   crypto.c           \
   dat.c              \
   decimal.c          \
+  dfltcc.c           \
   dfp.c              \
   diagmssf.c         \
   diagnose.c         \
@@ -1051,6 +1052,7 @@ noinst_HEADERS =          \
   dat.h                   \
   dbgtrace.h              \
   devtype.h               \
+  dfltcc_codec.h          \
   dyncrypt_ecc.h          \
   ecpsvm.h                \
   esa390.h                \

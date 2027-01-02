@@ -262,6 +262,8 @@ EXTRA_DIST =                    \
      cxgtr.txt                  \
      dc-float.asm               \
      decimal.tst                \
+     dfltcc.tst                 \
+     dfltcc_codec_test.c        \
      dfp-080-from-packed.asm    \
      dfp-080-from-packed.core   \
      dfp-080-from-packed.list   \
