@@ -1775,6 +1775,9 @@
     <None Include="tests\bim-001-add-sub.core">
       <Filter>Other Files\tests\core</Filter>
     </None>
+    <None Include="tests\bsg.tst">
+      <Filter>Other Files\tests\scripts\tst</Filter>
+    </None>
     <None Include="tests\CLCLE-01-unaligned-buffers.core">
       <Filter>Other Files\tests\core</Filter>
     </None>
