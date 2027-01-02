@@ -164,6 +164,7 @@ EXTRA_DIST =                    \
      CDSG.PDF                   \
      CDSG.tst                   \
      cdsg.txt                   \
+     bsg.tst                    \
      cff-01-CompareAndLoad.asm  \
      cff-01-CompareAndLoad.core \
      cff-01-CompareAndLoad.list \

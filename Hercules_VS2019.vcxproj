@@ -890,6 +890,7 @@
     <None Include="tests\bim-001-add-sub.list" />
     <None Include="tests\bim-001-add-sub.pdf" />
     <None Include="tests\bim-001-add-sub.tst" />
+    <None Include="tests\bsg.tst" />
     <None Include="tests\CBUC.asm" />
     <None Include="tests\CBUC.core" />
     <None Include="tests\CBUC.list" />
