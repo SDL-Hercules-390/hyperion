@@ -2632,6 +2632,11 @@ LOGM_DLL_IMPORT int  panel_command_capture( char* cmd, char** resp, bool quiet )
 #define HHC05107 "%s created"
 #define HHC05108 "Point-to-Point net device %s: Invalid guest IPv4 address %s"
 #define HHC05109 "Point-to-Point net device %s: Invalid destination IPv4 address %s"
+#define HHC05110 "Point-to-Point net device %s: Invalid host IPv6 address %s"
+#define HHC05112 "Point-to-Point net device %s: guest IPv6 address %s is the same as the host's; not used"
+#define HHC05113 "%1d:%04X %s: Option proxy: macOS cannot publish the guest's IPv6 addresses on %s; IPv4 only"
+#define HHC05114 "%1d:%04X %s: Option proxy: net.ipv6.conf.%s.proxy_ndp is 0; the guest's IPv6 addresses are not answered for until it is 1"
+#define HHC05115 "%1d:%04X %s: ipaddr6 %s clashes with %s of %s; the host can route it into only one of them"
 
 // range 05110 - 05199 available
 // range 05200 - 05299 available

@@ -33,6 +33,14 @@
 #include "sshdes.h"
 #include "hcrypto.h"            // CSRNG constants and functions
 
+/* The SHA, AES and PCLMULQDQ instructions are compiled for x86-64 hosts with */
+/* GCC or clang, and only used when the host processor has them               */
+#if defined( __x86_64__ ) && defined( __GNUC__ )
+  #define DYNCRYPT_X86
+  #include <cpuid.h>
+  #include <immintrin.h>
+#endif
+
 DISABLE_GCC_UNUSED_SET_WARNING;
 
 #if defined( FEATURE_017_MSA_FACILITY )
@@ -255,10 +263,110 @@ static void gcm_rightshift(unsigned char *a)
 static const unsigned char mask[] = { 0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01 };
 static const unsigned char poly[] = { 0x00, 0xE1 };
 
+#if defined( DYNCRYPT_X86 )
+static int have_aes_ni(void)
+{
+  static int have = -1;   /* (a race is harmless: the result is the same) */
+  unsigned int eax, ebx, ecx, edx;
+
+  if(unlikely(have < 0))
+    have = __get_cpuid(1, &eax, &ebx, &ecx, &edx)
+        && (ecx & bit_AES) && (ecx & bit_PCLMUL) && (ecx & bit_SSSE3);
+  return(have);
+}
+
+/* The bits of a GCM block are in reverse order. The product of two reversed  */
+/* values is the reversed product, shifted right by one bit. The products of  */
+/* several blocks can be added before the shift and the reduction.            */
+__attribute__(( target( "pclmul,ssse3" ), always_inline ))
+static inline void gcm_mult_add_ni(__m128i x, __m128i y, __m128i *lo, __m128i *mid, __m128i *hi)
+{
+  *lo  = _mm_xor_si128(*lo, _mm_clmulepi64_si128(x, y, 0x00));
+  *hi  = _mm_xor_si128(*hi, _mm_clmulepi64_si128(x, y, 0x11));
+  *mid = _mm_xor_si128(*mid, _mm_xor_si128(_mm_clmulepi64_si128(x, y, 0x01), _mm_clmulepi64_si128(x, y, 0x10)));
+}
+
+__attribute__(( target( "pclmul,ssse3" ), always_inline ))
+static inline __m128i gcm_reduce_ni(__m128i lo, __m128i mid, __m128i hi)
+{
+  __m128i t;
+
+  lo = _mm_xor_si128(lo, _mm_slli_si128(mid, 8));
+  hi = _mm_xor_si128(hi, _mm_srli_si128(mid, 8));
+
+  /* Shift the 256 bits left by one */
+  t  = _mm_srli_epi64(lo, 63);
+  hi = _mm_or_si128(_mm_or_si128(_mm_slli_epi64(hi, 1), _mm_slli_si128(_mm_srli_epi64(hi, 63), 8)), _mm_srli_si128(t, 8));
+  lo = _mm_or_si128(_mm_slli_epi64(lo, 1), _mm_slli_si128(t, 8));
+
+  /* Reduce modulo x^128 + x^7 + x^2 + x + 1 */
+  t  = _mm_xor_si128(_mm_xor_si128(_mm_slli_epi64(lo, 63), _mm_slli_epi64(lo, 62)), _mm_slli_epi64(lo, 57));
+  lo = _mm_xor_si128(lo, _mm_slli_si128(t, 8));
+  hi = _mm_xor_si128(hi, _mm_srli_si128(t, 8));
+  hi = _mm_xor_si128(hi, lo);
+  hi = _mm_xor_si128(hi, _mm_srli_epi64(lo, 1));
+  hi = _mm_xor_si128(hi, _mm_srli_epi64(lo, 2));
+  return(_mm_xor_si128(hi, _mm_srli_epi64(lo, 7)));
+}
+
+__attribute__(( target( "pclmul,ssse3" ) ))
+static void ghash_ni(BYTE *t, const BYTE *h, const BYTE *src, int n)
+{
+  const __m128i swap = _mm_set_epi64x(0x0001020304050607LL, 0x08090A0B0C0D0E0FLL);
+  const __m128i zero = _mm_setzero_si128();
+  __m128i tag = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*) t), swap);
+  __m128i lo, mid, hi;
+  __m128i p[8];           /* p[i] = h ** (i + 1) */
+  int i;
+  int j;
+
+  p[0] = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*) h), swap);
+  i = 0;
+  if(n >= 128)
+  {
+    for(j = 1; j < 8; j++)
+    {
+      lo = mid = hi = zero;
+      gcm_mult_add_ni(p[j - 1], p[0], &lo, &mid, &hi);
+      p[j] = gcm_reduce_ni(lo, mid, hi);
+    }
+    for(; i + 128 <= n; i += 128)
+    {
+      lo = mid = hi = zero;
+      for(j = 0; j < 8; j++)
+      {
+        tag = _mm_xor_si128(tag, _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*) &src[i + j * 16]), swap));
+        gcm_mult_add_ni(tag, p[7 - j], &lo, &mid, &hi);
+        tag = zero;
+      }
+      tag = gcm_reduce_ni(lo, mid, hi);
+    }
+  }
+  for(; i < n; i += 16)
+  {
+    tag = _mm_xor_si128(tag, _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*) &src[i]), swap));
+    lo = mid = hi = zero;
+    gcm_mult_add_ni(tag, p[0], &lo, &mid, &hi);
+    tag = gcm_reduce_ni(lo, mid, hi);
+  }
+  _mm_storeu_si128((__m128i*) t, _mm_shuffle_epi8(tag, swap));
+}
+#endif
+
 void gcm_gf_mult(const unsigned char *a, const unsigned char *b, unsigned char *c)
 {
   unsigned char Z[16], V[16];
   unsigned char x, y, z;
+
+#if defined( DYNCRYPT_X86 )
+  if(likely(have_aes_ni()))
+  {
+    memset(Z, 0, 16);
+    ghash_ni(Z, b, a, 16);
+    memcpy(c, Z, 16);
+    return;
+  }
+#endif
 
   zeromem(Z, 16);
   XMEMCPY(V, a, 16);
@@ -311,6 +419,373 @@ void xts_gf_mult(const unsigned char *a, const unsigned char *b, unsigned char *
 }
 
 /*----------------------------------------------------------------------------*/
+/* AES with the AES instructions of x86 hosts (AES-NI)                        */
+/*----------------------------------------------------------------------------*/
+#if defined( DYNCRYPT_X86 )
+/* The context has the round keys as the instructions need them: bytes in     */
+/* storage order, and the decryption keys in the order of their use           */
+__attribute__(( target( "aes" )))
+static void aes_set_key_ni(rijndael_ctx *ctx, const BYTE *key, int bits)
+{
+  const __m128i *ek = (const __m128i*) ctx->ek;
+  __m128i *dk = (__m128i*) ctx->dk;
+  int nk = bits / 32;
+  U32 rcon = 1;
+  U32 w;
+  int i;
+
+  ctx->enc_only = 0;
+  ctx->Nr = nk + 6;
+  memcpy(ctx->ek, key, bits / 8);
+  for(i = nk; i < 4 * (ctx->Nr + 1); i++)
+  {
+    w = ctx->ek[i - 1];
+    if(i % nk == 0)
+    {
+      /* RotWord(SubWord(w)) ^ Rcon */
+      w = (U32) _mm_cvtsi128_si32(_mm_shuffle_epi32(_mm_aeskeygenassist_si128(_mm_set1_epi32((int) w), 0), 0x55)) ^ rcon;
+      rcon = (rcon << 1) ^ (rcon & 0x80 ? 0x11B : 0);
+    }
+    else if(nk == 8 && i % nk == 4)
+      w = (U32) _mm_cvtsi128_si32(_mm_aeskeygenassist_si128(_mm_set1_epi32((int) w), 0));
+    ctx->ek[i] = ctx->ek[i - nk] ^ w;
+  }
+
+  _mm_storeu_si128(&dk[0], _mm_loadu_si128(&ek[ctx->Nr]));
+  for(i = 1; i < ctx->Nr; i++)
+    _mm_storeu_si128(&dk[i], _mm_aesimc_si128(_mm_loadu_si128(&ek[ctx->Nr - i])));
+  _mm_storeu_si128(&dk[ctx->Nr], _mm_loadu_si128(&ek[0]));
+}
+
+/* Encrypt or decrypt several blocks at once */
+__attribute__(( target( "aes" ), always_inline ))
+static inline void aes_blocks_ni(const rijndael_ctx *ctx, int decrypt, __m128i *b, int blocks)
+{
+  const __m128i *k = (const __m128i*) (decrypt ? ctx->dk : ctx->ek);
+  __m128i rk = _mm_loadu_si128(&k[0]);
+  int i;
+  int j;
+
+  for(j = 0; j < blocks; j++)
+    b[j] = _mm_xor_si128(b[j], rk);
+  for(i = 1; i < ctx->Nr; i++)
+  {
+    rk = _mm_loadu_si128(&k[i]);
+    for(j = 0; j < blocks; j++)
+      b[j] = decrypt ? _mm_aesdec_si128(b[j], rk) : _mm_aesenc_si128(b[j], rk);
+  }
+  rk = _mm_loadu_si128(&k[i]);
+  for(j = 0; j < blocks; j++)
+    b[j] = decrypt ? _mm_aesdeclast_si128(b[j], rk) : _mm_aesenclast_si128(b[j], rk);
+}
+
+#define LOAD(_p, _j)        _mm_loadu_si128((const __m128i*) &(_p)[(_j) * 16])
+#define STORE(_p, _j, _v)   _mm_storeu_si128((__m128i*) &(_p)[(_j) * 16], (_v))
+
+/* One step of the modes that process blocks in parallel: all blocks are read */
+/* before the first one is stored                                             */
+__attribute__(( target( "aes" ), always_inline ))
+static inline void aes_ecb_step_ni(const rijndael_ctx *ctx, int decrypt, const BYTE *src, BYTE *dst, int blocks)
+{
+  __m128i b[8];
+  int j;
+
+  for(j = 0; j < blocks; j++)
+    b[j] = LOAD(src, j);
+  aes_blocks_ni(ctx, decrypt, b, blocks);
+  for(j = 0; j < blocks; j++)
+    STORE(dst, j, b[j]);
+}
+
+__attribute__(( target( "aes" ), always_inline ))
+static inline void aes_ctr_step_ni(const rijndael_ctx *ctx, const BYTE *ctr, const BYTE *src, BYTE *dst, int blocks)
+{
+  __m128i b[8];
+  int j;
+
+  for(j = 0; j < blocks; j++)
+    b[j] = LOAD(ctr, j);
+  aes_blocks_ni(ctx, 0, b, blocks);
+  for(j = 0; j < blocks; j++)
+    b[j] = _mm_xor_si128(b[j], LOAD(src, j));
+  for(j = 0; j < blocks; j++)
+    STORE(dst, j, b[j]);
+}
+
+__attribute__(( target( "aes" ), always_inline ))
+static inline void aes_xts_step_ni(const rijndael_ctx *ctx, int decrypt, __m128i *xts, const BYTE *src, BYTE *dst, int blocks)
+{
+  __m128i b[8];
+  __m128i x[8];
+  int j;
+
+  for(j = 0; j < blocks; j++)
+  {
+    /* Multiply the tweak by two after each block, see xts_mult_x */
+    x[j] = *xts;
+    *xts = _mm_xor_si128(_mm_add_epi32(*xts, *xts),
+                         _mm_and_si128(_mm_shuffle_epi32(_mm_srai_epi32(*xts, 31), 0x93), _mm_set_epi32(1, 1, 1, 0x87)));
+    b[j] = _mm_xor_si128(LOAD(src, j), x[j]);
+  }
+  aes_blocks_ni(ctx, decrypt, b, blocks);
+  for(j = 0; j < blocks; j++)
+    STORE(dst, j, _mm_xor_si128(b[j], x[j]));
+}
+
+__attribute__(( target( "aes" ), always_inline ))
+static inline void aes_cbc_decrypt_step_ni(const rijndael_ctx *ctx, __m128i *cv, const BYTE *src, BYTE *dst, int blocks)
+{
+  __m128i b[8];
+  __m128i c[8];
+  int j;
+
+  for(j = 0; j < blocks; j++)
+    b[j] = c[j] = LOAD(src, j);
+  aes_blocks_ni(ctx, 1, b, blocks);
+  for(j = 0; j < blocks; j++)
+  {
+    STORE(dst, j, _mm_xor_si128(b[j], *cv));
+    *cv = c[j];
+  }
+}
+
+__attribute__(( target( "aes" )))
+static void aes_ecb_ni(const rijndael_ctx *ctx, int decrypt, const BYTE *src, BYTE *dst, int n)
+{
+  for(; n >= 128; n -= 128, src += 128, dst += 128)
+  {
+    if(decrypt)
+      aes_ecb_step_ni(ctx, 1, src, dst, 8);
+    else
+      aes_ecb_step_ni(ctx, 0, src, dst, 8);
+  }
+  for(; n; n -= 16, src += 16, dst += 16)
+    aes_ecb_step_ni(ctx, decrypt, src, dst, 1);
+}
+
+__attribute__(( target( "aes" )))
+static void aes_ctr_ni(const rijndael_ctx *ctx, const BYTE *ctr, const BYTE *src, BYTE *dst, int n)
+{
+  for(; n >= 128; n -= 128, ctr += 128, src += 128, dst += 128)
+    aes_ctr_step_ni(ctx, ctr, src, dst, 8);
+  for(; n; n -= 16, ctr += 16, src += 16, dst += 16)
+    aes_ctr_step_ni(ctx, ctr, src, dst, 1);
+}
+
+__attribute__(( target( "aes" )))
+static void aes_xts_ni(const rijndael_ctx *ctx, int decrypt, BYTE *xts, const BYTE *src, BYTE *dst, int n)
+{
+  __m128i x = LOAD(xts, 0);
+
+  for(; n >= 128; n -= 128, src += 128, dst += 128)
+  {
+    if(decrypt)
+      aes_xts_step_ni(ctx, 1, &x, src, dst, 8);
+    else
+      aes_xts_step_ni(ctx, 0, &x, src, dst, 8);
+  }
+  for(; n; n -= 16, src += 16, dst += 16)
+    aes_xts_step_ni(ctx, decrypt, &x, src, dst, 1);
+  STORE(xts, 0, x);
+}
+
+__attribute__(( target( "aes" )))
+static void aes_cbc_decrypt_ni(const rijndael_ctx *ctx, BYTE *cv, const BYTE *src, BYTE *dst, int n)
+{
+  __m128i c = LOAD(cv, 0);
+
+  for(; n >= 128; n -= 128, src += 128, dst += 128)
+    aes_cbc_decrypt_step_ni(ctx, &c, src, dst, 8);
+  for(; n; n -= 16, src += 16, dst += 16)
+    aes_cbc_decrypt_step_ni(ctx, &c, src, dst, 1);
+  STORE(cv, 0, c);
+}
+
+__attribute__(( target( "aes" )))
+static void aes_cbc_encrypt_ni(const rijndael_ctx *ctx, BYTE *cv, const BYTE *src, BYTE *dst, int n)
+{
+  __m128i c = LOAD(cv, 0);
+
+  for(; n; n -= 16, src += 16)
+  {
+    c = _mm_xor_si128(c, LOAD(src, 0));
+    aes_blocks_ni(ctx, 0, &c, 1);
+    if(dst)
+    {
+      STORE(dst, 0, c);
+      dst += 16;
+    }
+  }
+  STORE(cv, 0, c);
+}
+#undef LOAD
+#undef STORE
+#endif /* defined( DYNCRYPT_X86 ) */
+
+static void aes_set_key(rijndael_ctx *ctx, const BYTE *key, int bits)
+{
+#if defined( DYNCRYPT_X86 )
+  if(likely(have_aes_ni()))
+  {
+    aes_set_key_ni(ctx, key, bits);
+    return;
+  }
+#endif
+  rijndael_set_key(ctx, key, bits);
+}
+
+/* The functions below process n bytes, a multiple of 16. The operands are    */
+/* the same storage or do not overlap.                                        */
+static void aes_ecb(rijndael_ctx *ctx, int decrypt, const BYTE *src, BYTE *dst, int n)
+{
+#if defined( DYNCRYPT_X86 )
+  if(likely(have_aes_ni()))
+  {
+    aes_ecb_ni(ctx, decrypt, src, dst, n);
+    return;
+  }
+#endif
+  for(; n; n -= 16, src += 16, dst += 16)
+  {
+    if(decrypt)
+      rijndael_decrypt(ctx, src, dst);
+    else
+      rijndael_encrypt(ctx, src, dst);
+  }
+}
+
+static void aes_encrypt(rijndael_ctx *ctx, const BYTE *src, BYTE *dst)
+{
+  aes_ecb(ctx, 0, src, dst, 16);
+}
+
+static void aes_decrypt(rijndael_ctx *ctx, const BYTE *src, BYTE *dst)
+{
+  aes_ecb(ctx, 1, src, dst, 16);
+}
+
+/* Counter mode: ctr has a counter block for each block of data */
+static void aes_ctr(rijndael_ctx *ctx, const BYTE *ctr, const BYTE *src, BYTE *dst, int n)
+{
+  BYTE buf[16];
+  int i;
+
+#if defined( DYNCRYPT_X86 )
+  if(likely(have_aes_ni()))
+  {
+    aes_ctr_ni(ctx, ctr, src, dst, n);
+    return;
+  }
+#endif
+  for(; n; n -= 16, ctr += 16, src += 16, dst += 16)
+  {
+    rijndael_encrypt(ctx, ctr, buf);
+    for(i = 0; i < 16; i++)
+      dst[i] = src[i] ^ buf[i];
+  }
+}
+
+static void aes_xts(rijndael_ctx *ctx, int decrypt, BYTE *xts, const BYTE *src, BYTE *dst, int n)
+{
+  BYTE buf[16];
+  int i;
+
+#if defined( DYNCRYPT_X86 )
+  if(likely(have_aes_ni()))
+  {
+    aes_xts_ni(ctx, decrypt, xts, src, dst, n);
+    return;
+  }
+#endif
+  for(; n; n -= 16, src += 16, dst += 16)
+  {
+    /* XOR, decrypt/encrypt and XOR again */
+    for(i = 0; i < 16; i++)
+      buf[i] = src[i] ^ xts[i];
+    if(decrypt)
+      rijndael_decrypt(ctx, buf, buf);
+    else
+      rijndael_encrypt(ctx, buf, buf);
+    for(i = 0; i < 16; i++)
+      dst[i] = buf[i] ^ xts[i];
+    xts_mult_x(xts);
+  }
+}
+
+/* A null dst computes only the chaining value */
+static void aes_cbc_encrypt(rijndael_ctx *ctx, BYTE *cv, const BYTE *src, BYTE *dst, int n)
+{
+  int i;
+
+#if defined( DYNCRYPT_X86 )
+  if(likely(have_aes_ni()))
+  {
+    aes_cbc_encrypt_ni(ctx, cv, src, dst, n);
+    return;
+  }
+#endif
+  for(; n; n -= 16, src += 16)
+  {
+    for(i = 0; i < 16; i++)
+      cv[i] ^= src[i];
+    rijndael_encrypt(ctx, cv, cv);
+    if(dst)
+    {
+      memcpy(dst, cv, 16);
+      dst += 16;
+    }
+  }
+}
+
+static void aes_cbc_decrypt(rijndael_ctx *ctx, BYTE *cv, const BYTE *src, BYTE *dst, int n)
+{
+  BYTE buf[16];
+  BYTE next[16];
+  int i;
+
+#if defined( DYNCRYPT_X86 )
+  if(likely(have_aes_ni()))
+  {
+    aes_cbc_decrypt_ni(ctx, cv, src, dst, n);
+    return;
+  }
+#endif
+  for(; n; n -= 16, src += 16, dst += 16)
+  {
+    memcpy(next, src, 16);
+    rijndael_decrypt(ctx, src, buf);
+    for(i = 0; i < 16; i++)
+      dst[i] = buf[i] ^ cv[i];
+    memcpy(cv, next, 16);
+  }
+}
+
+/* t = (t ^ block) * h for each block */
+static void ghash(BYTE *t, const BYTE *h, const BYTE *src, int n)
+{
+  int i;
+
+#if defined( DYNCRYPT_X86 )
+  if(likely(have_aes_ni()))
+  {
+    ghash_ni(t, h, src, n);
+    return;
+  }
+#endif
+  for(; n; n -= 16, src += 16)
+  {
+    for(i = 0; i < 16; i++)
+      t[i] ^= src[i];
+    gcm_gf_mult(t, h, t);
+  }
+}
+
+static int overlap(const BYTE *a, int alen, const BYTE *b, int blen)
+{
+  return(a < b + blen && b < a + alen);
+}
+
+/*----------------------------------------------------------------------------*/
 /* Message Security Assist Extension query                                    */
 /*----------------------------------------------------------------------------*/
 static int get_msa(REGS *regs)
@@ -328,6 +803,217 @@ static int get_msa(REGS *regs)
   if (FACILITY_ENABLED( 017_MSA,              regs ))
     return(0);
   return(-1);
+}
+
+#if defined( DYNCRYPT_X86 )
+/*----------------------------------------------------------------------------*/
+/* SHA-1 block function with the SHA extensions of x86 hosts (SHA-NI)         */
+/*----------------------------------------------------------------------------*/
+static int have_sha_ni(void)
+{
+  static int have = -1;   /* (a race is harmless: the result is the same) */
+  unsigned int eax, ebx, ecx, edx;
+
+  if(unlikely(have < 0))
+    have = __get_cpuid(1, &eax, &ebx, &ecx, &edx)
+        && (ecx & bit_SSSE3) && (ecx & bit_SSE4_1)
+        && __get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx)
+        && (ebx & (1 << 29));                               /* SHA */
+  return(have);
+}
+
+__attribute__(( target( "sha,sse4.1" )))
+static void sha1_transform_ni(U32 state[5], const BYTE block[64])
+{
+  const __m128i swap = _mm_set_epi64x(0x0001020304050607LL, 0x08090A0B0C0D0E0FLL);
+  __m128i abcd, abcd_in, e, e_in, t;
+  __m128i w[4];           /* The last 16 words of the message schedule */
+  int i;
+
+  abcd = abcd_in = _mm_shuffle_epi32(_mm_loadu_si128((const __m128i*) state), 0x1B);
+  e = e_in = _mm_set_epi32((int) state[4], 0, 0, 0);
+
+  /* Four rounds at a time */
+  for(i = 0; i < 20; i++)
+  {
+    if(i < 4)
+      w[i] = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*) &block[i * 16]), swap);
+    else
+      w[i & 3] = _mm_sha1msg2_epu32(
+                   _mm_xor_si128(_mm_sha1msg1_epu32(w[i & 3], w[(i + 1) & 3]), w[(i + 2) & 3]),
+                   w[(i + 3) & 3]);
+
+    t = i ? _mm_sha1nexte_epu32(e, w[i & 3]) : _mm_add_epi32(e, w[0]);
+    e = abcd;
+    if(i < 5)
+      abcd = _mm_sha1rnds4_epu32(abcd, t, 0);
+    else if(i < 10)
+      abcd = _mm_sha1rnds4_epu32(abcd, t, 1);
+    else if(i < 15)
+      abcd = _mm_sha1rnds4_epu32(abcd, t, 2);
+    else
+      abcd = _mm_sha1rnds4_epu32(abcd, t, 3);
+  }
+
+  e = _mm_sha1nexte_epu32(e, e_in);
+  abcd = _mm_add_epi32(abcd, abcd_in);
+  _mm_storeu_si128((__m128i*) state, _mm_shuffle_epi32(abcd, 0x1B));
+  state[4] = (U32) _mm_extract_epi32(e, 3);
+}
+/*----------------------------------------------------------------------------*/
+/* SHA-256 block function with the SHA extensions of x86 hosts (SHA-NI)       */
+/*----------------------------------------------------------------------------*/
+__attribute__(( target( "sha,sse4.1" )))
+static void sha256_transform_ni(U32 state[8], const BYTE block[64])
+{
+  static const U32 k[64] =
+  {
+    0x428A2F98, 0x71374491, 0xB5C0FBCF, 0xE9B5DBA5, 0x3956C25B, 0x59F111F1, 0x923F82A4, 0xAB1C5ED5,
+    0xD807AA98, 0x12835B01, 0x243185BE, 0x550C7DC3, 0x72BE5D74, 0x80DEB1FE, 0x9BDC06A7, 0xC19BF174,
+    0xE49B69C1, 0xEFBE4786, 0x0FC19DC6, 0x240CA1CC, 0x2DE92C6F, 0x4A7484AA, 0x5CB0A9DC, 0x76F988DA,
+    0x983E5152, 0xA831C66D, 0xB00327C8, 0xBF597FC7, 0xC6E00BF3, 0xD5A79147, 0x06CA6351, 0x14292967,
+    0x27B70A85, 0x2E1B2138, 0x4D2C6DFC, 0x53380D13, 0x650A7354, 0x766A0ABB, 0x81C2C92E, 0x92722C85,
+    0xA2BFE8A1, 0xA81A664B, 0xC24B8B70, 0xC76C51A3, 0xD192E819, 0xD6990624, 0xF40E3585, 0x106AA070,
+    0x19A4C116, 0x1E376C08, 0x2748774C, 0x34B0BCB5, 0x391C0CB3, 0x4ED8AA4A, 0x5B9CCA4F, 0x682E6FF3,
+    0x748F82EE, 0x78A5636F, 0x84C87814, 0x8CC70208, 0x90BEFFFA, 0xA4506CEB, 0xBEF9A3F7, 0xC67178F2
+  };
+  const __m128i swap = _mm_set_epi64x(0x0C0D0E0F08090A0BLL, 0x0405060700010203LL);
+  __m128i abef, abef_in, cdgh, cdgh_in, t;
+  __m128i w[4];           /* The last 16 words of the message schedule */
+  int i;
+
+  /* The instructions need the state as ABEF and CDGH */
+  t = _mm_shuffle_epi32(_mm_loadu_si128((const __m128i*) &state[0]), 0xB1);
+  cdgh = _mm_shuffle_epi32(_mm_loadu_si128((const __m128i*) &state[4]), 0x1B);
+  abef = abef_in = _mm_alignr_epi8(t, cdgh, 8);
+  cdgh = cdgh_in = _mm_blend_epi16(cdgh, t, 0xF0);
+
+  /* Four rounds at a time */
+  for(i = 0; i < 16; i++)
+  {
+    if(i < 4)
+      w[i] = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*) &block[i * 16]), swap);
+    else
+      w[i & 3] = _mm_sha256msg2_epu32(
+                   _mm_add_epi32(_mm_sha256msg1_epu32(w[i & 3], w[(i + 1) & 3]),
+                                 _mm_alignr_epi8(w[(i + 3) & 3], w[(i + 2) & 3], 4)),
+                   w[(i + 3) & 3]);
+
+    t = _mm_add_epi32(w[i & 3], _mm_loadu_si128((const __m128i*) &k[i * 4]));
+    cdgh = _mm_sha256rnds2_epu32(cdgh, abef, t);
+    abef = _mm_sha256rnds2_epu32(abef, cdgh, _mm_shuffle_epi32(t, 0x0E));
+  }
+
+  abef = _mm_shuffle_epi32(_mm_add_epi32(abef, abef_in), 0x1B);
+  cdgh = _mm_shuffle_epi32(_mm_add_epi32(cdgh, cdgh_in), 0xB1);
+  _mm_storeu_si128((__m128i*) &state[0], _mm_blend_epi16(abef, cdgh, 0xF0));
+  _mm_storeu_si128((__m128i*) &state[4], _mm_alignr_epi8(cdgh, abef, 8));
+}
+#endif /* defined( DYNCRYPT_X86 ) */
+
+static void sha1_transform(U32 state[5], const BYTE block[64])
+{
+#if defined( DYNCRYPT_X86 )
+  if(likely(have_sha_ni()))
+  {
+    sha1_transform_ni(state, block);
+    return;
+  }
+#endif
+  SHA1Transform(state, block);
+}
+
+static void sha256_transform(U32 state[8], const BYTE block[64])
+{
+#if defined( DYNCRYPT_X86 )
+  if(likely(have_sha_ni()))
+  {
+    sha256_transform_ni(state, block);
+    return;
+  }
+#endif
+  SHA256Transform(state, block);
+}
+
+/*----------------------------------------------------------------------------*/
+/* SHA-512 block function, faster than SHA512Transform                        */
+/*----------------------------------------------------------------------------*/
+#define SHA512_ROTR64(x, n)  (((x) >> (n)) | ((x) << (64 - (n))))
+
+/* One round; the caller rotates the names of the variables */
+#define SHA512_ROUND(_a, _b, _c, _d, _e, _f, _g, _h, _i)                       \
+  do                                                                           \
+  {                                                                            \
+    if(i)                                                                      \
+      w[_i] += w[(_i + 9) & 15]                                                \
+             + (SHA512_ROTR64(w[(_i + 1) & 15], 1)                             \
+              ^ SHA512_ROTR64(w[(_i + 1) & 15], 8) ^ (w[(_i + 1) & 15] >> 7))  \
+             + (SHA512_ROTR64(w[(_i + 14) & 15], 19)                           \
+              ^ SHA512_ROTR64(w[(_i + 14) & 15], 61) ^ (w[(_i + 14) & 15] >> 6)); \
+    t = _h + w[_i] + k[i + _i] + (_g ^ (_e & (_f ^ _g)))                       \
+      + (SHA512_ROTR64(_e, 14) ^ SHA512_ROTR64(_e, 18) ^ SHA512_ROTR64(_e, 41)); \
+    _d += t;                                                                   \
+    _h = t + ((_a & _b) | (_c & (_a | _b)))                                    \
+       + (SHA512_ROTR64(_a, 28) ^ SHA512_ROTR64(_a, 34) ^ SHA512_ROTR64(_a, 39)); \
+  }                                                                            \
+  while(0)
+
+static void sha512_transform(U64 state[8], const BYTE block[128])
+{
+  static const U64 k[80] =
+  {
+    0x428A2F98D728AE22ULL, 0x7137449123EF65CDULL, 0xB5C0FBCFEC4D3B2FULL, 0xE9B5DBA58189DBBCULL,
+    0x3956C25BF348B538ULL, 0x59F111F1B605D019ULL, 0x923F82A4AF194F9BULL, 0xAB1C5ED5DA6D8118ULL,
+    0xD807AA98A3030242ULL, 0x12835B0145706FBEULL, 0x243185BE4EE4B28CULL, 0x550C7DC3D5FFB4E2ULL,
+    0x72BE5D74F27B896FULL, 0x80DEB1FE3B1696B1ULL, 0x9BDC06A725C71235ULL, 0xC19BF174CF692694ULL,
+    0xE49B69C19EF14AD2ULL, 0xEFBE4786384F25E3ULL, 0x0FC19DC68B8CD5B5ULL, 0x240CA1CC77AC9C65ULL,
+    0x2DE92C6F592B0275ULL, 0x4A7484AA6EA6E483ULL, 0x5CB0A9DCBD41FBD4ULL, 0x76F988DA831153B5ULL,
+    0x983E5152EE66DFABULL, 0xA831C66D2DB43210ULL, 0xB00327C898FB213FULL, 0xBF597FC7BEEF0EE4ULL,
+    0xC6E00BF33DA88FC2ULL, 0xD5A79147930AA725ULL, 0x06CA6351E003826FULL, 0x142929670A0E6E70ULL,
+    0x27B70A8546D22FFCULL, 0x2E1B21385C26C926ULL, 0x4D2C6DFC5AC42AEDULL, 0x53380D139D95B3DFULL,
+    0x650A73548BAF63DEULL, 0x766A0ABB3C77B2A8ULL, 0x81C2C92E47EDAEE6ULL, 0x92722C851482353BULL,
+    0xA2BFE8A14CF10364ULL, 0xA81A664BBC423001ULL, 0xC24B8B70D0F89791ULL, 0xC76C51A30654BE30ULL,
+    0xD192E819D6EF5218ULL, 0xD69906245565A910ULL, 0xF40E35855771202AULL, 0x106AA07032BBD1B8ULL,
+    0x19A4C116B8D2D0C8ULL, 0x1E376C085141AB53ULL, 0x2748774CDF8EEB99ULL, 0x34B0BCB5E19B48A8ULL,
+    0x391C0CB3C5C95A63ULL, 0x4ED8AA4AE3418ACBULL, 0x5B9CCA4F7763E373ULL, 0x682E6FF3D6B2B8A3ULL,
+    0x748F82EE5DEFB2FCULL, 0x78A5636F43172F60ULL, 0x84C87814A1F0AB72ULL, 0x8CC702081A6439ECULL,
+    0x90BEFFFA23631E28ULL, 0xA4506CEBDE82BDE9ULL, 0xBEF9A3F7B2C67915ULL, 0xC67178F2E372532BULL,
+    0xCA273ECEEA26619CULL, 0xD186B8C721C0C207ULL, 0xEADA7DD6CDE0EB1EULL, 0xF57D4F7FEE6ED178ULL,
+    0x06F067AA72176FBAULL, 0x0A637DC5A2C898A6ULL, 0x113F9804BEF90DAEULL, 0x1B710B35131C471BULL,
+    0x28DB77F523047D84ULL, 0x32CAAB7B40C72493ULL, 0x3C9EBE0A15C9BEBCULL, 0x431D67C49C100D4CULL,
+    0x4CC5D4BECB3E42B6ULL, 0x597F299CFC657E2AULL, 0x5FCB6FAB3AD6FAECULL, 0x6C44198C4A475817ULL
+  };
+  U64 w[16];              /* The last 16 words of the message schedule */
+  U64 a = state[0], b = state[1], c = state[2], d = state[3];
+  U64 e = state[4], f = state[5], g = state[6], h = state[7];
+  U64 t;
+  int i;
+
+  for(i = 0; i < 16; i++)
+    FETCH_DW(w[i], &block[i * 8]);
+
+  for(i = 0; i < 80; i += 16)
+  {
+    SHA512_ROUND(a, b, c, d, e, f, g, h,  0);
+    SHA512_ROUND(h, a, b, c, d, e, f, g,  1);
+    SHA512_ROUND(g, h, a, b, c, d, e, f,  2);
+    SHA512_ROUND(f, g, h, a, b, c, d, e,  3);
+    SHA512_ROUND(e, f, g, h, a, b, c, d,  4);
+    SHA512_ROUND(d, e, f, g, h, a, b, c,  5);
+    SHA512_ROUND(c, d, e, f, g, h, a, b,  6);
+    SHA512_ROUND(b, c, d, e, f, g, h, a,  7);
+    SHA512_ROUND(a, b, c, d, e, f, g, h,  8);
+    SHA512_ROUND(h, a, b, c, d, e, f, g,  9);
+    SHA512_ROUND(g, h, a, b, c, d, e, f, 10);
+    SHA512_ROUND(f, g, h, a, b, c, d, e, 11);
+    SHA512_ROUND(e, f, g, h, a, b, c, d, 12);
+    SHA512_ROUND(d, e, f, g, h, a, b, c, 13);
+    SHA512_ROUND(c, d, e, f, g, h, a, b, 14);
+    SHA512_ROUND(b, c, d, e, f, g, h, a, 15);
+  }
+
+  state[0] += a; state[1] += b; state[2] += c; state[3] += d;
+  state[4] += e; state[5] += f; state[6] += g; state[7] += h;
 }
 
 /*----------------------------------------------------------------------------*/
@@ -576,21 +1262,21 @@ static int unwrap_aes(BYTE *key, int keylen)
   if(unlikely(memcmp(&key[keylen], sysblk.wkvpaes_reg, 32)))
     return(1);
 
-  rijndael_set_key(&context, sysblk.wkaes_reg, 256);
+  aes_set_key(&context, sysblk.wkaes_reg, 256);
 
   switch(keylen)
   {
     case 16:
     {
-      rijndael_decrypt(&context, key, key);
+      aes_decrypt(&context, key, key);
       break;
     }
     case 24:
     {
-      rijndael_decrypt(&context, &key[8], buf);
+      aes_decrypt(&context, &key[8], buf);
       memcpy(&key[8], &buf[8], 8);
       memcpy(cv, key, 8);
-      rijndael_decrypt(&context, key, key);
+      aes_decrypt(&context, key, key);
       for(i = 0; i < 8; i++)
         key[i + 16] = buf[i] ^ cv[i];
       break;
@@ -598,8 +1284,8 @@ static int unwrap_aes(BYTE *key, int keylen)
     case 32:
     {
       memcpy(cv, key, 16);
-      rijndael_decrypt(&context, key, key);
-      rijndael_decrypt(&context, &key[16], &key[16]);
+      aes_decrypt(&context, key, key);
+      aes_decrypt(&context, &key[16], &key[16]);
       for(i = 0; i < 16; i++)
         key[i + 16] ^= cv[i];
       break;
@@ -655,33 +1341,33 @@ static void wrap_aes(BYTE *key, int keylen)
 
   memcpy(&key[keylen], sysblk.wkvpaes_reg, 32);
 
-  rijndael_set_key(&context, sysblk.wkaes_reg, 256);
+  aes_set_key(&context, sysblk.wkaes_reg, 256);
 
   switch(keylen)
   {
     case 16:
     {
-      rijndael_encrypt(&context, key, key);
+      aes_encrypt(&context, key, key);
       break;
     }
     case 24:
     {
-      rijndael_encrypt(&context, key, cv);
+      aes_encrypt(&context, key, cv);
       memcpy(buf, &key[16], 8);
       zeromem(&buf[8], 8);
       for(i = 0; i < 16; i++)
         buf[i] ^= cv[i];
-      rijndael_encrypt(&context, buf, buf);
+      aes_encrypt(&context, buf, buf);
       memcpy(key, cv, 8);
       memcpy(&key[8], buf, 16);
       break;
     }
     case 32:
     {
-      rijndael_encrypt(&context, key, key);
+      aes_encrypt(&context, key, key);
       for(i = 0; i < 16; i++)
         key[i + 16] ^= key[i];
-      rijndael_encrypt(&context, &key[16], &key[16]);
+      aes_encrypt(&context, &key[16], &key[16]);
       break;
     }
   }
@@ -733,7 +1419,7 @@ static void wrap_ecc(BYTE *key, int keylen)
   int i;
   int j;
 
-  rijndael_set_key(&context, sysblk.wkaes_reg, 256);
+  aes_set_key(&context, sysblk.wkaes_reg, 256);
   for(i = 0; i < keylen; i += 16)
   {
     if(i)
@@ -741,7 +1427,7 @@ static void wrap_ecc(BYTE *key, int keylen)
       for(j = 0; j < 16; j++)
         key[i + j] ^= key[i + j - 16];
     }
-    rijndael_encrypt(&context, &key[i], &key[i]);
+    aes_encrypt(&context, &key[i], &key[i]);
   }
   memcpy(&key[keylen], sysblk.wkvpaes_reg, 32);
   crypto_secure0(&context, sizeof(context));
@@ -759,12 +1445,12 @@ static int unwrap_ecc(BYTE *key, int keylen)
   if(unlikely(memcmp(&key[keylen], sysblk.wkvpaes_reg, 32)))
     return(1);
 
-  rijndael_set_key(&context, sysblk.wkaes_reg, 256);
+  aes_set_key(&context, sysblk.wkaes_reg, 256);
   memset(cv, 0, 16);
   for(i = 0; i < keylen; i += 16)
   {
     memcpy(next, &key[i], 16);
-    rijndael_decrypt(&context, &key[i], &key[i]);
+    aes_decrypt(&context, &key[i], &key[i]);
     for(j = 0; j < 16; j++)
       key[i + j] ^= cv[j];
     memcpy(cv, next, 16);
@@ -925,6 +1611,68 @@ static BYTE exp_table[128][16] =
 /*----------------------------------------------------------------------------*/
 #define KECCAK_ROTL64(x, n)  (((x) << (n)) | ((x) >> (64 - (n))))
 
+/* Chi for one row of the result */
+#define KECCAK_ROW(_b, _v0, _v1, _v2, _v3, _v4)                                \
+  do                                                                           \
+  {                                                                            \
+    t0 = (_v0); t1 = (_v1); t2 = (_v2); t3 = (_v3); t4 = (_v4);                \
+    (_b)[0] = t0 ^ (~t1 & t2);                                                 \
+    (_b)[1] = t1 ^ (~t2 & t3);                                                 \
+    (_b)[2] = t2 ^ (~t3 & t4);                                                 \
+    (_b)[3] = t3 ^ (~t4 & t0);                                                 \
+    (_b)[4] = t4 ^ (~t0 & t1);                                                 \
+  }                                                                            \
+  while(0)
+
+/* One round from a[] to b[]: unrolled, this is nearly three times as fast
+   as loops with the rho and pi steps in tables */
+#define KECCAK_ROUND(_b, _a, _rc)                                              \
+  do                                                                           \
+  {                                                                            \
+    /* Theta */                                                                \
+    t0 = (_a)[0] ^ (_a)[5] ^ (_a)[10] ^ (_a)[15] ^ (_a)[20];                   \
+    t1 = (_a)[1] ^ (_a)[6] ^ (_a)[11] ^ (_a)[16] ^ (_a)[21];                   \
+    t2 = (_a)[2] ^ (_a)[7] ^ (_a)[12] ^ (_a)[17] ^ (_a)[22];                   \
+    t3 = (_a)[3] ^ (_a)[8] ^ (_a)[13] ^ (_a)[18] ^ (_a)[23];                   \
+    t4 = (_a)[4] ^ (_a)[9] ^ (_a)[14] ^ (_a)[19] ^ (_a)[24];                   \
+    d0 = t4 ^ KECCAK_ROTL64(t1, 1);                                            \
+    d1 = t0 ^ KECCAK_ROTL64(t2, 1);                                            \
+    d2 = t1 ^ KECCAK_ROTL64(t3, 1);                                            \
+    d3 = t2 ^ KECCAK_ROTL64(t4, 1);                                            \
+    d4 = t3 ^ KECCAK_ROTL64(t0, 1);                                            \
+                                                                               \
+    /* Rho, pi and chi */                                                      \
+    KECCAK_ROW(&(_b)[0],                (_a)[0]  ^ d0,                         \
+                          KECCAK_ROTL64((_a)[6]  ^ d1, 44),                    \
+                          KECCAK_ROTL64((_a)[12] ^ d2, 43),                    \
+                          KECCAK_ROTL64((_a)[18] ^ d3, 21),                    \
+                          KECCAK_ROTL64((_a)[24] ^ d4, 14));                   \
+    KECCAK_ROW(&(_b)[5],  KECCAK_ROTL64((_a)[3]  ^ d3, 28),                    \
+                          KECCAK_ROTL64((_a)[9]  ^ d4, 20),                    \
+                          KECCAK_ROTL64((_a)[10] ^ d0,  3),                    \
+                          KECCAK_ROTL64((_a)[16] ^ d1, 45),                    \
+                          KECCAK_ROTL64((_a)[22] ^ d2, 61));                   \
+    KECCAK_ROW(&(_b)[10], KECCAK_ROTL64((_a)[1]  ^ d1,  1),                    \
+                          KECCAK_ROTL64((_a)[7]  ^ d2,  6),                    \
+                          KECCAK_ROTL64((_a)[13] ^ d3, 25),                    \
+                          KECCAK_ROTL64((_a)[19] ^ d4,  8),                    \
+                          KECCAK_ROTL64((_a)[20] ^ d0, 18));                   \
+    KECCAK_ROW(&(_b)[15], KECCAK_ROTL64((_a)[4]  ^ d4, 27),                    \
+                          KECCAK_ROTL64((_a)[5]  ^ d0, 36),                    \
+                          KECCAK_ROTL64((_a)[11] ^ d1, 10),                    \
+                          KECCAK_ROTL64((_a)[17] ^ d2, 15),                    \
+                          KECCAK_ROTL64((_a)[23] ^ d3, 56));                   \
+    KECCAK_ROW(&(_b)[20], KECCAK_ROTL64((_a)[2]  ^ d2, 62),                    \
+                          KECCAK_ROTL64((_a)[8]  ^ d3, 55),                    \
+                          KECCAK_ROTL64((_a)[14] ^ d4, 39),                    \
+                          KECCAK_ROTL64((_a)[15] ^ d0, 41),                    \
+                          KECCAK_ROTL64((_a)[21] ^ d1,  2));                   \
+                                                                               \
+    /* Iota */                                                                 \
+    (_b)[0] ^= (_rc);                                                          \
+  }                                                                            \
+  while(0)
+
 static void keccak_f1600(BYTE state[200])
 {
   static const U64 round_constants[24] =
@@ -936,71 +1684,23 @@ static void keccak_f1600(BYTE state[200])
     0x8000000000008002ULL, 0x8000000000000080ULL, 0x000000000000800AULL, 0x800000008000000AULL,
     0x8000000080008081ULL, 0x8000000000008080ULL, 0x0000000080000001ULL, 0x8000000080008008ULL
   };
-  /* Rotation offsets and lane order of the combined rho and pi steps */
-  static const int rho[24] =
-  {
-     1,  3,  6, 10, 15, 21, 28, 36, 45, 55,  2, 14, 27, 41, 56,  8, 25, 43, 62, 18, 39, 61, 20, 44
-  };
-  static const int pi[24] =
-  {
-    10,  7, 11, 17, 18,  3,  5, 16,  8, 21, 24,  4, 15, 23, 19, 13, 12,  2, 20, 14, 22,  9,  6,  1
-  };
   U64 a[25];
-  U64 c[5];
-  U64 t;
-  int round;
+  U64 b[25];
+  U64 d0, d1, d2, d3, d4;
+  U64 t0, t1, t2, t3, t4;
   int i;
-  int j;
 
-  /* Load the lanes (little-endian) */
   for(i = 0; i < 25; i++)
+    FETCH_LE_DW(a[i], &state[i * 8]);
+
+  for(i = 0; i < 24; i += 2)
   {
-    a[i] = 0;
-    for(j = 7; j >= 0; j--)
-      a[i] = (a[i] << 8) | state[i * 8 + j];
+    KECCAK_ROUND(b, a, round_constants[i]);
+    KECCAK_ROUND(a, b, round_constants[i + 1]);
   }
 
-  for(round = 0; round < 24; round++)
-  {
-    /* Theta */
-    for(i = 0; i < 5; i++)
-      c[i] = a[i] ^ a[i + 5] ^ a[i + 10] ^ a[i + 15] ^ a[i + 20];
-    for(i = 0; i < 5; i++)
-    {
-      t = c[(i + 4) % 5] ^ KECCAK_ROTL64(c[(i + 1) % 5], 1);
-      for(j = 0; j < 25; j += 5)
-        a[j + i] ^= t;
-    }
-
-    /* Rho and pi */
-    t = a[1];
-    for(i = 0; i < 24; i++)
-    {
-      j = pi[i];
-      c[0] = a[j];
-      a[j] = KECCAK_ROTL64(t, rho[i]);
-      t = c[0];
-    }
-
-    /* Chi */
-    for(j = 0; j < 25; j += 5)
-    {
-      for(i = 0; i < 5; i++)
-        c[i] = a[j + i];
-      for(i = 0; i < 5; i++)
-        a[j + i] ^= (~c[(i + 1) % 5]) & c[(i + 2) % 5];
-    }
-
-    /* Iota */
-    a[0] ^= round_constants[round];
-  }
-
-  /* Store the lanes (little-endian) */
   for(i = 0; i < 25; i++)
-  {
-    for(j = 0; j < 8; j++)
-      state[i * 8 + j] = (BYTE)(a[i] >> (8 * j));
-  }
+    STORE_LE_DW(&state[i * 8], a[i]);
 }
 
 /*----------------------------------------------------------------------------*/
@@ -1020,6 +1720,71 @@ static int sha3_rate(int fc)
 #include "dyncrypt_ecc.h"
 #endif /* defined( _FEATURE_155_MSA_EXTENSION_FACILITY_9 ) */
 #endif /* #ifndef __STATIC_FUNCTIONS__ */
+
+#if defined( FEATURE_MSA_EXTENSION_FACILITY_1 )
+/*----------------------------------------------------------------------------*/
+/* Get the operands for the next blocks of an AES or GHASH function           */
+/*----------------------------------------------------------------------------*/
+/* Returns the number of bytes to process: whole blocks in main storage, up   */
+/* to the end of the page of an operand, or one block (the last one can be    */
+/* partial, padded with zeros) that was fetched into buf. The caller stores   */
+/* buf if it is the output. Blocks are processed one by one if an output      */
+/* changes the input of a later block. dst and ctr can be null pointers; cv   */
+/* is the field of the parameter block that the caller stores.                */
+/* All access exceptions are recognized here, before any change, except for   */
+/* those of the store of buf.                                                 */
+/*----------------------------------------------------------------------------*/
+static int ARCH_DEP(map_blocks)(BYTE buf[32], BYTE **dst, int r1, BYTE **src, int r2, BYTE **ctr, int r3, VADR cv, int cvlen, int max, REGS *regs)
+{
+  VADR op1 = dst ? GR_A(r1, regs) & ADDRESS_MAXWRAP(regs) : 0;
+  VADR op2 = GR_A(r2, regs) & ADDRESS_MAXWRAP(regs);
+  VADR op3 = ctr ? GR_A(r3, regs) & ADDRESS_MAXWRAP(regs) : 0;
+  BYTE *c = NULL;
+  int len = GR_A(r2 + 1, regs) < (U32) max ? (int) GR_A(r2 + 1, regs) : max;
+  int n;
+
+  n = min(len, (int) (PAGEFRAME_PAGESIZE - (op2 & PAGEFRAME_BYTEMASK)));
+  if(dst)
+    n = min(n, (int) (PAGEFRAME_PAGESIZE - (op1 & PAGEFRAME_BYTEMASK)));
+  if(ctr)
+    n = min(n, (int) (PAGEFRAME_PAGESIZE - (op3 & PAGEFRAME_BYTEMASK)));
+  n &= ~15;
+
+#if defined( FEATURE_INTERVAL_TIMER )
+  if(ITIMER_ACCESS(op1, n) || ITIMER_ACCESS(op2, n) || ITIMER_ACCESS(op3, n))
+    n = 0;
+#endif
+
+  if(n > 16 && (!cvlen || NOCROSSPAGE(cv, cvlen - 1)))
+  {
+    *src = MADDRL(op2, n, r2, regs, ACCTYPE_READ, regs->psw.pkey);
+    if(ctr)
+      *ctr = MADDRL(op3, n, r3, regs, ACCTYPE_READ, regs->psw.pkey);
+    if(dst)
+      *dst = MADDRL(op1, n, r1, regs, ACCTYPE_WRITE, regs->psw.pkey);
+    if(cvlen)
+      c = MADDRL(cv, cvlen, 1, regs, ACCTYPE_WRITE, regs->psw.pkey);
+
+    if(likely(!(dst && *dst != *src && overlap(*dst, n, *src, n))
+           && !(dst && ctr && overlap(*dst, n, *ctr, n))
+           && !(c && overlap(c, cvlen, *src, n))))
+      return(n);
+  }
+
+  n = min(len, 16);
+  memset(buf, 0, 16);
+  ARCH_DEP(vfetchc)(buf, n - 1, op2, r2, regs);
+  *src = buf;
+  if(ctr)
+  {
+    ARCH_DEP(vfetchc)(&buf[16], 15, op3, r3, regs);
+    *ctr = &buf[16];
+  }
+  if(dst)
+    *dst = buf;
+  return(n);
+}
+#endif /* defined( FEATURE_MSA_EXTENSION_FACILITY_1 ) */
 
 /*----------------------------------------------------------------------------*/
 /* Compute intermediate message digest (KIMD) FC 1-3                          */
@@ -1144,7 +1909,7 @@ static void ARCH_DEP(kimd_sha)(int r1, int r2, REGS *regs, int klmd)
     {
       case 1: /* sha-1 */
       {
-        SHA1Transform(sha1_ctx.state, message_block);
+        sha1_transform(sha1_ctx.state, message_block);
         sha1_getcv(&sha1_ctx, parameter_block);
         break;
       }
@@ -1152,7 +1917,7 @@ static void ARCH_DEP(kimd_sha)(int r1, int r2, REGS *regs, int klmd)
 #if defined( FEATURE_MSA_EXTENSION_FACILITY_1 )
       case 2: /* sha-256 */
       {
-        SHA256Transform(sha2_ctx.state.st32, message_block);
+        sha256_transform(sha2_ctx.state.st32, message_block);
         sha256_getcv(&sha2_ctx, parameter_block);
         break;
       }
@@ -1161,7 +1926,7 @@ static void ARCH_DEP(kimd_sha)(int r1, int r2, REGS *regs, int klmd)
 #if defined( FEATURE_MSA_EXTENSION_FACILITY_2 )
       case 3: /* sha-512 */
       {
-        SHA512Transform(sha512_ctx.state.st64, message_block);
+        sha512_transform(sha512_ctx.state.st64, message_block);
         sha512_getcv(&sha512_ctx, parameter_block);
         break;
       }
@@ -1213,9 +1978,10 @@ static void ARCH_DEP(kimd_sha)(int r1, int r2, REGS *regs, int klmd)
 static void ARCH_DEP(kimd_ghash)(int r1, int r2, REGS *regs)
 {
   int crypted;
-  int i;
-  BYTE message_block[16];
+  BYTE buf[32];
+  int n;
   BYTE parameter_block[32];
+  BYTE *src;
 
   UNREFERENCED(r1);
 
@@ -1242,19 +2008,17 @@ static void ARCH_DEP(kimd_ghash)(int r1, int r2, REGS *regs)
 #endif /* #ifdef OPTION_KIMD_DEBUG */
 
   /* Try to process the CPU-determined amount of data */
-  for(crypted = 0; crypted < PROCESS_MAX; crypted += 16)
+  for(crypted = 0; crypted < PROCESS_MAX; crypted += n)
   {
-    /* Fetch and process a block of data */
-    ARCH_DEP(vfetchc)(message_block, 15, GR_A(r2, regs) & ADDRESS_MAXWRAP(regs), r2, regs);
+    /* Get the next blocks */
+    n = ARCH_DEP(map_blocks)(buf, NULL, 0, &src, r2, NULL, 0, GR_A(1, regs) & ADDRESS_MAXWRAP(regs), 16, PROCESS_MAX - crypted, regs);
 
 #ifdef OPTION_KIMD_DEBUG
-    LOGBYTE("input :", message_block, 16);
+    LOGBYTE("input :", src, min(n, 32));
 #endif /* #ifdef OPTION_KIMD_DEBUG */
 
     /* XOR and multiply */
-    for(i = 0; i < 16; i++)
-      parameter_block[i] ^= message_block[i];
-    gcm_gf_mult(parameter_block, &parameter_block[16], parameter_block);
+    ghash(parameter_block, &parameter_block[16], src, n);
 
     /* Store the output chaining value */
     ARCH_DEP(vstorec)(parameter_block, 15, GR_A(1, regs) & ADDRESS_MAXWRAP(regs), 1, regs);
@@ -1264,8 +2028,8 @@ static void ARCH_DEP(kimd_ghash)(int r1, int r2, REGS *regs)
 #endif /* #ifdef OPTION_KIMD_DEBUG */
 
     /* Update the registers */
-    SET_GR_A(r2, regs, GR_A(r2, regs) + 16);
-    SET_GR_A(r2 + 1, regs, GR_A(r2 + 1, regs) - 16);
+    SET_GR_A(r2, regs, GR_A(r2, regs) + n);
+    SET_GR_A(r2 + 1, regs, GR_A(r2 + 1, regs) - n);
 
 #ifdef OPTION_KIMD_DEBUG
     WRMSG(HHC90108, "D", r2, (regs)->GR(r2));
@@ -1424,14 +2188,14 @@ static void ARCH_DEP(klmd_sha)(int r1, int r2, REGS *regs)
     {
       case 1: /* sha-1 */
       {
-        SHA1Transform(sha1_ctx.state, message_block);
+        sha1_transform(sha1_ctx.state, message_block);
         break;
       }
 
 #if defined( FEATURE_MSA_EXTENSION_FACILITY_1 )
       case 2: /* sha-256 */
       {
-        SHA256Transform(sha2_ctx.state.st32, message_block);
+        sha256_transform(sha2_ctx.state.st32, message_block);
         break;
       }
 #endif /* defined( FEATURE_MSA_EXTENSION_FACILITY_1 ) */
@@ -1439,7 +2203,7 @@ static void ARCH_DEP(klmd_sha)(int r1, int r2, REGS *regs)
 #if defined( FEATURE_MSA_EXTENSION_FACILITY_2 )
       case 3: /* sha-512 */
       {
-        SHA512Transform(sha512_ctx.state.st64, message_block);
+        sha512_transform(sha512_ctx.state.st64, message_block);
         break;
       }
 #endif /* defined( FEATURE_MSA_EXTENSION_FACILITY_2 ) */
@@ -1463,7 +2227,7 @@ static void ARCH_DEP(klmd_sha)(int r1, int r2, REGS *regs)
   {
     case 1: /* sha-1 */
     {
-      SHA1Transform(sha1_ctx.state, message_block);
+      sha1_transform(sha1_ctx.state, message_block);
       sha1_getcv(&sha1_ctx, parameter_block);
       break;
     }
@@ -1471,7 +2235,7 @@ static void ARCH_DEP(klmd_sha)(int r1, int r2, REGS *regs)
 #if defined( FEATURE_MSA_EXTENSION_FACILITY_1 )
     case 2: /* sha-256 */
     {
-      SHA256Transform(sha2_ctx.state.st32, message_block);
+      sha256_transform(sha2_ctx.state.st32, message_block);
       sha256_getcv(&sha2_ctx, parameter_block);
       break;
     }
@@ -1480,7 +2244,7 @@ static void ARCH_DEP(klmd_sha)(int r1, int r2, REGS *regs)
 #if defined( FEATURE_MSA_EXTENSION_FACILITY_2 )
     case 3: /* sha-512 */
     {
-      SHA512Transform(sha512_ctx.state.st64, message_block);
+      sha512_transform(sha512_ctx.state.st64, message_block);
       sha512_getcv(&sha512_ctx, parameter_block);
       break;
     }
@@ -1908,11 +2672,14 @@ static void ARCH_DEP(km_aes)(int r1, int r2, REGS *regs)
   rijndael_ctx context;
   int crypted;
   int keylen;
-  BYTE message_block[16];
+  BYTE buf[32];
+  BYTE *dst;
   int modifier_bit;
   BYTE parameter_block[64];
   int parameter_blocklen;
+  int n;
   int r1_is_not_r2;
+  BYTE *src;
   int tfc;
   int wrap;
 
@@ -1959,38 +2726,36 @@ static void ARCH_DEP(km_aes)(int r1, int r2, REGS *regs)
 #endif /* defined( FEATURE_076_MSA_EXTENSION_FACILITY_3 ) */
 
   /* Set the cryptographic keys */
-  rijndael_set_key(&context, parameter_block, keylen * 8);
+  aes_set_key(&context, parameter_block, keylen * 8);
 
   /* Try to process the CPU-determined amount of data */
   modifier_bit = GR0_m(regs);
   r1_is_not_r2 = r1 != r2;
-  for(crypted = 0; crypted < PROCESS_MAX; crypted += 16)
+  for(crypted = 0; crypted < PROCESS_MAX; crypted += n)
   {
-    /* Fetch a block of data */
-    ARCH_DEP(vfetchc)(message_block, 15, GR_A(r2, regs) & ADDRESS_MAXWRAP(regs), r2, regs);
+    /* Get the next blocks */
+    n = ARCH_DEP(map_blocks)(buf, &dst, r1, &src, r2, NULL, 0, 0, 0, PROCESS_MAX - crypted, regs);
 
 #ifdef OPTION_KM_DEBUG
-    LOGBYTE("input :", message_block, 16);
+    LOGBYTE("input :", src, min(n, 32));
 #endif /* #ifdef OPTION_KM_DEBUG */
 
     /* Do the job */
-    if(modifier_bit)
-      rijndael_decrypt(&context, message_block, message_block);
-    else
-      rijndael_encrypt(&context, message_block, message_block);
+    aes_ecb(&context, modifier_bit, src, dst, n);
 
     /* Store the output */
-    ARCH_DEP(vstorec)(message_block, 15, GR_A(r1, regs) & ADDRESS_MAXWRAP(regs), r1, regs);
+    if(dst == buf)
+      ARCH_DEP(vstorec)(buf, 15, GR_A(r1, regs) & ADDRESS_MAXWRAP(regs), r1, regs);
 
 #ifdef OPTION_KM_DEBUG
-    LOGBYTE("output:", message_block, 16);
+    LOGBYTE("output:", dst, min(n, 32));
 #endif /* #ifdef OPTION_KM_DEBUG */
 
     /* Update the registers */
-    SET_GR_A(r1, regs, GR_A(r1, regs) + 16);
+    SET_GR_A(r1, regs, GR_A(r1, regs) + n);
     if(likely(r1_is_not_r2))
-      SET_GR_A(r2, regs, GR_A(r2, regs) + 16);
-    SET_GR_A(r2 + 1, regs, GR_A(r2 + 1, regs) - 16);
+      SET_GR_A(r2, regs, GR_A(r2, regs) + n);
+    SET_GR_A(r2 + 1, regs, GR_A(r2 + 1, regs) - n);
 
 #ifdef OPTION_KM_DEBUG
     WRMSG(HHC90108, "D", r1, (regs)->GR(r1));
@@ -2019,13 +2784,15 @@ static void ARCH_DEP(km_xts_aes)(int r1, int r2, REGS *regs)
 {
   rijndael_ctx context;
   int crypted;
-  int i;
   int keylen;
-  BYTE message_block[16];
+  BYTE buf[32];
+  BYTE *dst;
   int modifier_bit;
   BYTE parameter_block[80];
   int parameter_blocklen;
+  int n;
   int r1_is_not_r2;
+  BYTE *src;
   int tfc;
   int wrap;
   BYTE *xts;
@@ -2076,47 +2843,38 @@ static void ARCH_DEP(km_xts_aes)(int r1, int r2, REGS *regs)
   }
 
   /* Set the cryptographic keys */
-  rijndael_set_key(&context, parameter_block, keylen * 8);
+  aes_set_key(&context, parameter_block, keylen * 8);
 
   /* Try to process the CPU-determined amount of data */
   modifier_bit = GR0_m(regs);
   r1_is_not_r2 = r1 != r2;
-  for(crypted = 0; crypted < PROCESS_MAX; crypted += 16)
+  for(crypted = 0; crypted < PROCESS_MAX; crypted += n)
   {
-    /* Fetch a block of data */
-    ARCH_DEP(vfetchc)(message_block, 15, GR_A(r2, regs) & ADDRESS_MAXWRAP(regs), r2, regs);
+    /* Get the next blocks */
+    n = ARCH_DEP(map_blocks)(buf, &dst, r1, &src, r2, NULL, 0, (GR_A(1, regs) + parameter_blocklen - 16) & ADDRESS_MAXWRAP(regs), 16, PROCESS_MAX - crypted, regs);
 
 #ifdef OPTION_KM_DEBUG
-    LOGBYTE("input :", message_block, 16);
+    LOGBYTE("input :", src, min(n, 32));
 #endif /* #ifdef OPTION_KM_DEBUG */
 
-    /* XOR, decrypt/encrypt and XOR again*/
-    for(i = 0; i < 16; i++)
-      message_block[i] ^= parameter_block[parameter_blocklen - 16 + i];
-    if(modifier_bit)
-      rijndael_decrypt(&context, message_block, message_block);
-    else
-      rijndael_encrypt(&context, message_block, message_block);
-    for(i = 0; i < 16; i++)
-      message_block[i] ^= parameter_block[parameter_blocklen - 16 + i];
-
-    /* Calculate output XTS */
-    xts_mult_x(xts);
+    /* Do the job and calculate the output XTS */
+    aes_xts(&context, modifier_bit, xts, src, dst, n);
 
     /* Store the output and XTS */
-    ARCH_DEP(vstorec)(message_block, 15, GR_A(r1, regs) & ADDRESS_MAXWRAP(regs), r1, regs);
+    if(dst == buf)
+      ARCH_DEP(vstorec)(buf, 15, GR_A(r1, regs) & ADDRESS_MAXWRAP(regs), r1, regs);
     ARCH_DEP(vstorec)(xts, 15, (GR_A(1, regs) + parameter_blocklen - 16) & ADDRESS_MAXWRAP(regs), 1, regs);
 
 #ifdef OPTION_KM_DEBUG
-    LOGBYTE("output:", message_block, 16);
+    LOGBYTE("output:", dst, min(n, 32));
     LOGBYTE("xts   :", xts, 16);
 #endif /* #ifdef OPTION_KM_DEBUG */
 
     /* Update the registers */
-    SET_GR_A(r1, regs, GR_A(r1, regs) + 16);
+    SET_GR_A(r1, regs, GR_A(r1, regs) + n);
     if(likely(r1_is_not_r2))
-      SET_GR_A(r2, regs, GR_A(r2, regs) + 16);
-    SET_GR_A(r2 + 1, regs, GR_A(r2 + 1, regs) - 16);
+      SET_GR_A(r2, regs, GR_A(r2, regs) + n);
+    SET_GR_A(r2 + 1, regs, GR_A(r2 + 1, regs) - n);
 
 #ifdef OPTION_KM_DEBUG
     WRMSG(HHC90108, "D", r1, (regs)->GR(r1));
@@ -2319,11 +3077,12 @@ static void ARCH_DEP(kmac_aes)(int r1, int r2, REGS *regs)
 {
   rijndael_ctx context;
   int crypted;
-  int i;
   int keylen;
-  BYTE message_block[16];
+  BYTE buf[32];
   BYTE parameter_block[80];
   int parameter_blocklen;
+  int n;
+  BYTE *src;
   int tfc;
   int wrap;
 
@@ -2374,24 +3133,20 @@ static void ARCH_DEP(kmac_aes)(int r1, int r2, REGS *regs)
   }
 
   /* Set the cryptographic key */
-  rijndael_set_key(&context, &parameter_block[16], keylen * 8);
+  aes_set_key(&context, &parameter_block[16], keylen * 8);
 
   /* Try to process the CPU-determined amount of data */
-  for(crypted = 0; crypted < PROCESS_MAX; crypted += 16)
+  for(crypted = 0; crypted < PROCESS_MAX; crypted += n)
   {
-    /* Fetch a block of data */
-    ARCH_DEP(vfetchc)(message_block, 15, GR_A(r2, regs) & ADDRESS_MAXWRAP(regs), r2, regs);
+    /* Get the next blocks */
+    n = ARCH_DEP(map_blocks)(buf, NULL, 0, &src, r2, NULL, 0, GR_A(1, regs) & ADDRESS_MAXWRAP(regs), 16, PROCESS_MAX - crypted, regs);
 
 #ifdef OPTION_KMAC_DEBUG
-    LOGBYTE("input :", message_block, 16);
+    LOGBYTE("input :", src, min(n, 32));
 #endif /* #ifdef OPTION_KMAC_DEBUG */
 
-    /* XOR the message with chaining value */
-    for(i = 0; i < 16; i++)
-      message_block[i] ^= parameter_block[i];
-
     /* Calculate the output chaining value */
-    rijndael_encrypt(&context, message_block, parameter_block);
+    aes_cbc_encrypt(&context, parameter_block, src, NULL, n);
 
     /* Store the output chaining value */
     ARCH_DEP(vstorec)(parameter_block, 15, GR_A(1, regs) & ADDRESS_MAXWRAP(regs), 1, regs);
@@ -2401,8 +3156,8 @@ static void ARCH_DEP(kmac_aes)(int r1, int r2, REGS *regs)
 #endif /* #ifdef OPTION_KMAC_DEBUG */
 
     /* Update the registers */
-    SET_GR_A(r2, regs, GR_A(r2, regs) + 16);
-    SET_GR_A(r2 + 1, regs, GR_A(r2 + 1, regs) - 16);
+    SET_GR_A(r2, regs, GR_A(r2, regs) + n);
+    SET_GR_A(r2 + 1, regs, GR_A(r2 + 1, regs) - n);
 
 #ifdef OPTION_KMAC_DEBUG
     WRMSG(HHC90108, "D", r2, (regs)->GR(r2));
@@ -2665,14 +3420,15 @@ static void ARCH_DEP(kmc_aes)(int r1, int r2, REGS *regs)
 {
   rijndael_ctx context;
   int crypted;
-  int i;
   int keylen;
-  BYTE message_block[16];
+  BYTE buf[32];
+  BYTE *dst;
   int modifier_bit;
-  BYTE ocv[16];
   BYTE parameter_block[80];
   int parameter_blocklen;
+  int n;
   int r1_is_not_r2;
+  BYTE *src;
   int tfc;
   int wrap;
 
@@ -2723,58 +3479,46 @@ static void ARCH_DEP(kmc_aes)(int r1, int r2, REGS *regs)
 #endif /* defined( FEATURE_076_MSA_EXTENSION_FACILITY_3 ) */
 
   /* Set the cryptographic key */
-  rijndael_set_key(&context, &parameter_block[16], keylen * 8);
+  aes_set_key(&context, &parameter_block[16], keylen * 8);
 
   /* Try to process the CPU-determined amount of data */
   modifier_bit = GR0_m(regs);
   r1_is_not_r2 = r1 != r2;
-  for(crypted = 0; crypted < PROCESS_MAX; crypted += 16)
+  for(crypted = 0; crypted < PROCESS_MAX; crypted += n)
   {
-    /* Fetch a block of data */
-    ARCH_DEP(vfetchc)(message_block, 15, GR_A(r2, regs) & ADDRESS_MAXWRAP(regs), r2, regs);
+    /* Get the next blocks */
+    n = ARCH_DEP(map_blocks)(buf, &dst, r1, &src, r2, NULL, 0, GR_A(1, regs) & ADDRESS_MAXWRAP(regs), 16, PROCESS_MAX - crypted, regs);
 
 #ifdef OPTION_KMC_DEBUG
-    LOGBYTE("input :", message_block, 16);
+    LOGBYTE("input :", src, min(n, 32));
 #endif /* #ifdef OPTION_KMC_DEBUG */
 
     /* Do the job */
     if(modifier_bit)
-    {
-
-      /* Save, decrypt and XOR */
-      memcpy(ocv, message_block, 16);
-      rijndael_decrypt(&context, message_block, message_block);
-      for(i = 0; i < 16; i++)
-        message_block[i] ^= parameter_block[i];
-    }
+      aes_cbc_decrypt(&context, parameter_block, src, dst, n);
     else
-    {
-      /* XOR, encrypt and save */
-      for(i = 0; i < 16; i++)
-        message_block[i] ^= parameter_block[i];
-      rijndael_encrypt(&context, message_block, message_block);
-      memcpy(ocv, message_block, 16);
-    }
+      aes_cbc_encrypt(&context, parameter_block, src, dst, n);
 
     /* Store the output */
-    ARCH_DEP(vstorec)(message_block, 15, GR_A(r1, regs) & ADDRESS_MAXWRAP(regs), r1, regs);
+    if(dst == buf)
+      ARCH_DEP(vstorec)(buf, 15, GR_A(r1, regs) & ADDRESS_MAXWRAP(regs), r1, regs);
 
 #ifdef OPTION_KMC_DEBUG
-    LOGBYTE("output:", message_block, 16);
+    LOGBYTE("output:", dst, min(n, 32));
 #endif /* #ifdef OPTION_KMC_DEBUG */
 
     /* Store the output chaining value */
-    ARCH_DEP(vstorec)(ocv, 15, GR_A(1, regs) & ADDRESS_MAXWRAP(regs), 1, regs);
+    ARCH_DEP(vstorec)(parameter_block, 15, GR_A(1, regs) & ADDRESS_MAXWRAP(regs), 1, regs);
 
 #ifdef OPTION_KMC_DEBUG
-    LOGBYTE("ocv   :", ocv, 16);
+    LOGBYTE("ocv   :", parameter_block, 16);
 #endif /* #ifdef OPTION_KMC_DEBUG */
 
     /* Update the registers */
-    SET_GR_A(r1, regs, GR_A(r1, regs) + 16);
+    SET_GR_A(r1, regs, GR_A(r1, regs) + n);
     if(likely(r1_is_not_r2))
-      SET_GR_A(r2, regs, GR_A(r2, regs) + 16);
-    SET_GR_A(r2 + 1, regs, GR_A(r2 + 1, regs) - 16);
+      SET_GR_A(r2, regs, GR_A(r2, regs) + n);
+    SET_GR_A(r2 + 1, regs, GR_A(r2 + 1, regs) - n);
 
 #ifdef OPTION_KMC_DEBUG
     WRMSG(HHC90108, "D", r1, (regs)->GR(r1));
@@ -2788,9 +3532,6 @@ static void ARCH_DEP(kmc_aes)(int r1, int r2, REGS *regs)
       regs->psw.cc = 0;
       return;
     }
-
-    /* Set cv for next 16 bytes */
-    memcpy(parameter_block, ocv, 16);
   }
 
   /* CPU-determined amount of data processed */
@@ -3113,17 +3854,19 @@ static void ARCH_DEP(kmctr_dea)(int r1, int r2, int r3, REGS *regs)
 static void ARCH_DEP(kmctr_aes)(int r1, int r2, int r3, REGS *regs)
 {
   rijndael_ctx context;
-  BYTE countervalue_block[16];
+  BYTE buf[32];
+  BYTE *ctr;
   int crypted;
-  int i;
   int keylen;
-  BYTE message_block[16];
+  BYTE *dst;
+  int n;
   BYTE parameter_block[64];
   int parameter_blocklen;
   int r1_is_not_r2;
   int r1_is_not_r3;
   int r2_is_not_r3;
   int fc;
+  BYTE *src;
   int tfc;
   int wrap;
 
@@ -3170,7 +3913,7 @@ static void ARCH_DEP(kmctr_aes)(int r1, int r2, int r3, REGS *regs)
   }
 
   /* Set the cryptographic key */
-  rijndael_set_key(&context, parameter_block, keylen * 8);
+  aes_set_key(&context, parameter_block, keylen * 8);
 
   /* Try to process the CPU-determined amount of data */
   r1_is_not_r2 = r1 != r2;
@@ -3183,37 +3926,34 @@ static void ARCH_DEP(kmctr_aes)(int r1, int r2, int r3, REGS *regs)
   /* register was advanced twice per block. kmctr_dea() was always right.  */
   // r2_is_not_r3 = r1 != r2;
   r2_is_not_r3 = r2 != r3;
-  for(crypted = 0; crypted < PROCESS_MAX; crypted += 16)
+  for(crypted = 0; crypted < PROCESS_MAX; crypted += n)
   {
-    /* Fetch a block of data and counter-value */
-    ARCH_DEP(vfetchc)(message_block, 15, GR_A(r2, regs) & ADDRESS_MAXWRAP(regs), r2, regs);
-    ARCH_DEP(vfetchc)(countervalue_block, 15, GR_A(r3, regs) & ADDRESS_MAXWRAP(regs), r3, regs);
+    /* Get the next blocks and counter values */
+    n = ARCH_DEP(map_blocks)(buf, &dst, r1, &src, r2, &ctr, r3, 0, 0, PROCESS_MAX - crypted, regs);
 
 #ifdef OPTION_KMCTR_DEBUG
-    LOGBYTE("input :", message_block, 16);
-    LOGBYTE("cv    :", countervalue_block, 16);
+    LOGBYTE("input :", src, min(n, 32));
+    LOGBYTE("cv    :", ctr, min(n, 32));
 #endif /* #ifdef OPTION_KMCTR_DEBUG */
 
     /* Do the job */
-    /* Encrypt and XOR */
-    rijndael_encrypt(&context, countervalue_block, countervalue_block);
-    for(i = 0; i < 16; i++)
-      countervalue_block[i] ^= message_block[i];
+    aes_ctr(&context, ctr, src, dst, n);
 
     /* Store the output */
-    ARCH_DEP(vstorec)(countervalue_block, 15, GR_A(r1, regs) & ADDRESS_MAXWRAP(regs), r1, regs);
+    if(dst == buf)
+      ARCH_DEP(vstorec)(buf, 15, GR_A(r1, regs) & ADDRESS_MAXWRAP(regs), r1, regs);
 
 #ifdef OPTION_KMCTR_DEBUG
-    LOGBYTE("output:", countervalue_block, 16);
+    LOGBYTE("output:", dst, min(n, 32));
 #endif /* #ifdef OPTION_KMCTR_DEBUG */
 
     /* Update the registers */
-    SET_GR_A(r1, regs, GR_A(r1, regs) + 16);
+    SET_GR_A(r1, regs, GR_A(r1, regs) + n);
     if(likely(r1_is_not_r2))
-      SET_GR_A(r2, regs, GR_A(r2, regs) + 16);
-    SET_GR_A(r2 + 1, regs, GR_A(r2 + 1, regs) - 16);
+      SET_GR_A(r2, regs, GR_A(r2, regs) + n);
+    SET_GR_A(r2 + 1, regs, GR_A(r2 + 1, regs) - n);
     if(likely(r1_is_not_r3 && r2_is_not_r3))
-      SET_GR_A(r3, regs, GR_A(r3, regs) + 16);
+      SET_GR_A(r3, regs, GR_A(r3, regs) + n);
 
 #ifdef OPTION_KMCTR_DEBUG
     WRMSG(HHC90108, "D", r1, (regs)->GR(r1));
@@ -3457,7 +4197,7 @@ static void ARCH_DEP(kmf_aes)(int r1, int r2, REGS *regs)
   lcfb = GR0_lcfb(regs);
 
   /* Check special conditions */
-  if(unlikely(GR_A(r2 + 1, regs) % lcfb || !lcfb || lcfb > 16))
+  if(unlikely(!lcfb || lcfb > 16 || GR_A(r2 + 1, regs) % lcfb))
     ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
 
   /* Return with cc 0 on zero length */
@@ -3501,14 +4241,14 @@ static void ARCH_DEP(kmf_aes)(int r1, int r2, REGS *regs)
   }
 
   /* Set the cryptographic key */
-  rijndael_set_key(&context, &parameter_block[16], keylen * 8);
+  aes_set_key(&context, &parameter_block[16], keylen * 8);
 
   /* Try to process the CPU-determined amount of data */
   modifier_bit = GR0_m(regs);
   r1_is_not_r2 = r1 != r2;
   for(crypted = 0; crypted < PROCESS_MAX; crypted += lcfb)
   {
-    rijndael_encrypt(&context, parameter_block, output_block);
+    aes_encrypt(&context, parameter_block, output_block);
     ARCH_DEP(vfetchc)(message_block, lcfb - 1, GR_A(r2, regs) & ADDRESS_MAXWRAP(regs), r2, regs);
 
 #ifdef OPTION_KMF_DEBUG
@@ -3810,13 +4550,13 @@ static void ARCH_DEP(kmo_aes)(int r1, int r2, REGS *regs)
   }
 
   /* Set the cryptographic key */
-  rijndael_set_key(&context, &parameter_block[16], keylen * 8);
+  aes_set_key(&context, &parameter_block[16], keylen * 8);
 
   /* Try to process the CPU-determined amount of data */
   r1_is_not_r2 = r1 != r2;
   for(crypted = 0; crypted < PROCESS_MAX; crypted += 16)
   {
-    rijndael_encrypt(&context, parameter_block, parameter_block);
+    aes_encrypt(&context, parameter_block, parameter_block);
     ARCH_DEP(vfetchc)(message_block, 15, GR_A(r2, regs) & ADDRESS_MAXWRAP(regs), r2, regs);
 
 #ifdef OPTION_KMO_DEBUG
@@ -4133,7 +4873,7 @@ static void ARCH_DEP(pcc_cmac_aes)(REGS *regs)
   }
 
   /* Set the cryptographic key */
-  rijndael_set_key(&context, &parameter_block[40], keylen * 8);
+  aes_set_key(&context, &parameter_block[40], keylen * 8);
 
   /* Check validity ML value */
   if(parameter_block[0] > 128)
@@ -4160,7 +4900,7 @@ static void ARCH_DEP(pcc_cmac_aes)(REGS *regs)
 
   /* Calculate subkeys */
   zeromem(k, 16);
-  rijndael_encrypt(&context, k, k);
+  aes_encrypt(&context, k, k);
 
   /* Calculate subkeys Kx and Ky */
   if(!(k[0] & 0x80))
@@ -4193,7 +4933,7 @@ static void ARCH_DEP(pcc_cmac_aes)(REGS *regs)
     parameter_block[i + 8] ^= k[i];
     parameter_block[i + 8] ^= parameter_block[i + 24];
   }
-  rijndael_encrypt(&context, &parameter_block[8], &parameter_block[8]);
+  aes_encrypt(&context, &parameter_block[8], &parameter_block[8]);
 
 #ifdef OPTION_PCC_DEBUG
   LOGBYTE("cmac  :", &parameter_block[8], 16);
@@ -4269,8 +5009,8 @@ static void ARCH_DEP(pcc_xts_aes)(REGS *regs)
   }
 
   /* Encrypt tweak */
-  rijndael_set_key(&context, parameter_block, keylen * 8);
-  rijndael_encrypt(&context, tweak, tweak);
+  aes_set_key(&context, parameter_block, keylen * 8);
+  aes_encrypt(&context, tweak, tweak);
 
   /* Check block sequential number (j) == 0 */
   if(!memcmp(bsn, zero, 16))
@@ -4433,9 +5173,12 @@ static void ARCH_DEP(pckmo_aes)(REGS *regs)
 static void ARCH_DEP(kma_gcm_aes)(int r1, int r2, int r3, REGS *regs)
 {
   rijndael_ctx context;
+  int blocklen;
+  BYTE buf[32];
   BYTE counter_block[16];
+  BYTE counter_blocks[PAGEFRAME_PAGESIZE];
   U32 cv;
-  BYTE ghash_block[16];
+  BYTE *dst;
   BYTE *h;
   int i;
   BYTE *j0;
@@ -4448,6 +5191,7 @@ static void ARCH_DEP(kma_gcm_aes)(int r1, int r2, int r3, REGS *regs)
   BYTE parameter_block[80 + 32 + 32];
   int parameter_blocklen;
   int r1_is_not_r2;
+  BYTE *src;
   BYTE *t;
   int tfc;
   int wrap;
@@ -4502,13 +5246,13 @@ static void ARCH_DEP(kma_gcm_aes)(int r1, int r2, int r3, REGS *regs)
   }
 
   /* Set the cryptographic key */
-  rijndael_set_key(&context, key, keylen * 8);
+  aes_set_key(&context, key, keylen * 8);
 
   /* Compute and store the hash subkey if it is not supplied */
   if(!GR0_kma_hs(regs))
   {
     memset(h, 0, 16);
-    rijndael_encrypt(&context, h, h);
+    aes_encrypt(&context, h, h);
     ARCH_DEP(vstorec)(h, 15, (GR_A(1, regs) + 32) & ADDRESS_MAXWRAP(regs), 1, regs);
 
 #ifdef OPTION_KMA_DEBUG
@@ -4557,43 +5301,39 @@ static void ARCH_DEP(kma_gcm_aes)(int r1, int r2, int r3, REGS *regs)
   r1_is_not_r2 = r1 != r2;
   while(GR_A(r2 + 1, regs) && processed < PROCESS_MAX)
   {
-    n = (int) min(16, GR_A(r2 + 1, regs));
-
-    /* Fetch a block of data */
-    ARCH_DEP(vfetchc)(message_block, n - 1, GR_A(r2, regs) & ADDRESS_MAXWRAP(regs), r2, regs);
+    /* Get the next blocks; only the last one can be a partial block */
+    n = ARCH_DEP(map_blocks)(buf, &dst, r1, &src, r2, NULL, 0, (GR_A(1, regs) + 12) & ADDRESS_MAXWRAP(regs), 20, PROCESS_MAX - processed, regs);
+    blocklen = (n + 15) & ~15;
 
 #ifdef OPTION_KMA_DEBUG
-    LOGBYTE("input :", message_block, n);
+    LOGBYTE("input :", src, min(n, 32));
 #endif /* #ifdef OPTION_KMA_DEBUG */
 
-    /* Compute the key stream from the next counter block */
-    cv++;
-    memcpy(counter_block, j0, 12);
-    store_fw(&counter_block[12], cv);
-    rijndael_encrypt(&context, counter_block, counter_block);
-
-    /* XOR, the ciphertext is the input for decryption and the output for */
-    /* encryption. A partial block is padded with zeros for the GHASH.     */
-    memset(ghash_block, 0, 16);
-    for(i = 0; i < n; i++)
+    /* Compute the next counter blocks */
+    for(i = 0; i < blocklen; i += 16)
     {
-      if(modifier_bit)
-        ghash_block[i] = message_block[i];
-      message_block[i] ^= counter_block[i];
-      if(!modifier_bit)
-        ghash_block[i] = message_block[i];
+      memcpy(&counter_blocks[i], j0, 12);
+      store_fw(&counter_blocks[i + 12], ++cv);
     }
 
-    /* XOR and multiply */
-    for(i = 0; i < 16; i++)
-      t[i] ^= ghash_block[i];
-    gcm_gf_mult(t, h, t);
+    /* The ciphertext is the input for decryption and the output for          */
+    /* encryption. A partial block is padded with zeros for the GHASH.        */
+    if(modifier_bit)
+      ghash(t, h, src, blocklen);
+    aes_ctr(&context, counter_blocks, src, dst, blocklen);
+    if(!modifier_bit)
+    {
+      if(n < 16)
+        memset(&buf[n], 0, 16 - n);
+      ghash(t, h, dst, blocklen);
+    }
 
     /* Store the output */
-    ARCH_DEP(vstorec)(message_block, n - 1, GR_A(r1, regs) & ADDRESS_MAXWRAP(regs), r1, regs);
+    if(dst == buf)
+      ARCH_DEP(vstorec)(buf, n - 1, GR_A(r1, regs) & ADDRESS_MAXWRAP(regs), r1, regs);
 
 #ifdef OPTION_KMA_DEBUG
-    LOGBYTE("output:", message_block, n);
+    LOGBYTE("output:", dst, min(n, 32));
 #endif /* #ifdef OPTION_KMA_DEBUG */
 
     /* Store the counter value and the intermediate tag */
@@ -4605,7 +5345,7 @@ static void ARCH_DEP(kma_gcm_aes)(int r1, int r2, int r3, REGS *regs)
     if(likely(r1_is_not_r2))
       SET_GR_A(r2, regs, GR_A(r2, regs) + n);
     SET_GR_A(r2 + 1, regs, GR_A(r2 + 1, regs) - n);
-    processed += 16;
+    processed += blocklen;
 
 #ifdef OPTION_KMA_DEBUG
     WRMSG(HHC90108, "D", r1, (regs)->GR(r1));
@@ -4631,7 +5371,7 @@ static void ARCH_DEP(kma_gcm_aes)(int r1, int r2, int r3, REGS *regs)
     gcm_gf_mult(t, h, t);
 
     /* XOR with the encrypted pre-counter block */
-    rijndael_encrypt(&context, j0, counter_block);
+    aes_encrypt(&context, j0, counter_block);
     for(i = 0; i < 16; i++)
       t[i] ^= counter_block[i];
 

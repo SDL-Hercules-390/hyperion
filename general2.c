@@ -301,6 +301,36 @@ BYTE    dbyte;                          /* Destination operand byte  */
     PER_ZEROADDR_XCHECK2( regs, b1, b2 );
     TXFC_INSTR_CHECK( regs );
 
+    /* Operands in one page each that do not overlap in main storage:
+       build the result in a work area and store it at once */
+    if (NOCROSSPAGE( effective_addr1, l1 ) && NOCROSSPAGE( effective_addr2, l2 ))
+    {
+        BYTE *s, *d, w[16];
+
+        ITIMER_SYNC( effective_addr2, l2, regs );
+        s = MADDRL( effective_addr2, l2+1, b2, regs, ACCTYPE_READ, regs->psw.pkey );
+        d = MADDRL( effective_addr1, l1+1, b1, regs, ACCTYPE_WRITE, regs->psw.pkey );
+
+        if (d + l1 < s || s + l2 < d)
+        {
+            w[l1] = (s[l2] << 4) | (s[l2] >> 4);
+            for (i = l1, j = l2; i > 0; i--)
+            {
+                dbyte = 0;
+                if (j > 0)
+                {
+                    dbyte = s[--j] & 0x0F;
+                    if (j > 0)
+                        dbyte |= s[--j] << 4;
+                }
+                w[i-1] = dbyte;
+            }
+            memcpy( d, w, l1+1 );
+            ITIMER_UPDATE( effective_addr1, l1, regs );
+            return;
+        }
+    }
+
     /* If operand 1 crosses a page, make sure both pages are accessible */
     if((effective_addr1 & PAGEFRAME_PAGEMASK) !=
         ((effective_addr1 + l1) & PAGEFRAME_PAGEMASK))
@@ -2488,6 +2518,38 @@ BYTE    lbyte;                          /* Left result byte of pair  */
     SS(inst, regs, l1, l2, b1, effective_addr1, b2, effective_addr2);
     PER_ZEROADDR_XCHECK2( regs, b1, b2 );
     TXFC_INSTR_CHECK( regs );
+
+    /* Operands in one page each that do not overlap in main storage:
+       build the result in a work area and store it at once */
+    if (NOCROSSPAGE( effective_addr1, l1 ) && NOCROSSPAGE( effective_addr2, l2 ))
+    {
+        BYTE *s, *d, w[16];
+
+        ITIMER_SYNC( effective_addr2, l2, regs );
+        s = MADDRL( effective_addr2, l2+1, b2, regs, ACCTYPE_READ, regs->psw.pkey );
+        d = MADDRL( effective_addr1, l1+1, b1, regs, ACCTYPE_WRITE, regs->psw.pkey );
+
+        if (d + l1 < s || s + l2 < d)
+        {
+            w[l1] = (s[l2] << 4) | (s[l2] >> 4);
+            for (i = l1, j = l2; i > 0; )
+            {
+                rbyte = lbyte = 0xF0;
+                if (j > 0)
+                {
+                    sbyte = s[--j];
+                    rbyte |= sbyte & 0x0F;
+                    lbyte |= sbyte >> 4;
+                }
+                w[--i] = rbyte;
+                if (i > 0)
+                    w[--i] = lbyte;
+            }
+            memcpy( d, w, l1+1 );
+            ITIMER_UPDATE( effective_addr1, l1, regs );
+            return;
+        }
+    }
 
     /* If operand 1 crosses a page, make sure both pages are accessible */
     if((effective_addr1 & PAGEFRAME_PAGEMASK) !=

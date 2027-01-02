@@ -150,15 +150,24 @@ static int TUNTAP_SetMode (int fd, struct hifr *hifr, int iFlags)
         memcpy (&ctlreq.iru.hifr, hifr, sizeof (struct hifr));
         VERIFY(CTLREQ_SIZE == write (ifd[1], &ctlreq, CTLREQ_SIZE));
 
-        /* Get response, if any, from hercifc */
-        FD_ZERO (&selset);
-        FD_SET (ifd[1], &selset);
+        /* Get response, if any, from hercifc. A signal may interrupt  */
+        /* the wait (e.g. while another QETH or CTCI device is creating */
+        /* its interface at the same time): keep waiting then. Linux    */
+        /* leaves the time still to wait in tv.                         */
         tv.tv_sec = 5;
         tv.tv_usec = 0;
-        rc = select (ifd[1]+1, &selset, NULL, NULL, &tv);
+        do
+        {
+            FD_ZERO (&selset);
+            FD_SET (ifd[1], &selset);
+            rc = select (ifd[1]+1, &selset, NULL, NULL, &tv);
+        }
+        while (rc < 0 && errno == EINTR);
         if (rc > 0)
         {
-            rc = read (ifd[1], &ctlreq, CTLREQ_SIZE);
+            do
+                rc = read (ifd[1], &ctlreq, CTLREQ_SIZE);
+            while (rc < 0 && errno == EINTR);
             if (rc > 0)
                 memcpy (hifr, &ctlreq.iru.hifr, sizeof (struct hifr));
         }
@@ -805,25 +814,26 @@ int             TUNTAP_SetPt2PtAddr( char*  pszNetDevName,
                                      char*  pszIPAddr,
                                      char*  pszDestAddr )
 {
-
-    int cfd;
     struct sockaddr_in addr, dstaddr, mask;
     struct hifr hifr;
 
     memset( &addr, 0, sizeof( addr ) );
     addr.sin_len = sizeof( addr );
     addr.sin_family = AF_INET;
-    if ( inet_pton( AF_INET, pszIPAddr, &addr.sin_addr ) != 1 ) {
+    if ( !pszIPAddr || inet_pton( AF_INET, pszIPAddr, &addr.sin_addr ) != 1 ) {
         // "Point-to-Point net device %s: Invalid guest IPv4 address %s"
-        WRMSG( HHC05108, "E", pszNetDevName, pszIPAddr );
+        WRMSG( HHC05108, "E", pszNetDevName, pszIPAddr ? pszIPAddr : "NULL" );
+        return -1;
     }
 
     memset( &dstaddr, 0, sizeof(dstaddr) );
     dstaddr.sin_len = sizeof( dstaddr );
     dstaddr.sin_family = AF_INET;
-    if ( inet_pton( AF_INET, pszDestAddr, &dstaddr.sin_addr ) != 1 ) {
-        // "Point-to-Point net device %s: Invalid destinationt IPv4 address %s"
-        WRMSG( HHC05109, "E", pszNetDevName, pszDestAddr );    }
+    if ( !pszDestAddr || inet_pton( AF_INET, pszDestAddr, &dstaddr.sin_addr ) != 1 ) {
+        // "Point-to-Point net device %s: Invalid destination IPv4 address %s"
+        WRMSG( HHC05109, "E", pszNetDevName, pszDestAddr ? pszDestAddr : "NULL" );
+        return -1;
+    }
 
     memset( &mask, 0, sizeof( mask ));
     mask.sin_len = sizeof( mask );
@@ -838,32 +848,193 @@ int             TUNTAP_SetPt2PtAddr( char*  pszNetDevName,
     memcpy( &hifr.hifr_broadaddr, &dstaddr, sizeof( struct sockaddr_in ));
     memcpy( &hifr.hifr_netmask, &mask, sizeof( struct sockaddr_in ));
 
-    cfd = socket( PF_INET, SOCK_DGRAM, 0 );
-    if ( cfd < 0 ) {
-        WRMSG( HHC00136, "E", "socket()", strerror( errno ) );        
-        return -1;
-    }
-
+    /* The ioctl is done by hercifc on its own socket (IFC_IOCtl ignores */
+    /* the fd argument), so no socket is needed here.                    */
     hifr.hifr_afamily = HIFR_AF_INET4_ALIAS_DARWIN;
-//  return TUNTAP_IOCtl( cfd, SIOCAIFADDR, (char*)&hifr.ifaliasreq );
-    return TUNTAP_IOCtl( cfd, SIOCAIFADDR, (char*)&hifr );
-    
-    /*
-    if ( ioctl( cfd, SIOCAIFADDR, &ifra ) < 0 ) {
-        fprintf( stderr, "HHCXU126E: IPv4 ioctl() failed: %s\n",
-                strerror( errno ));
-        return -1;
-    }
-
-    if ( close( cfd ) != 0 ) {
-        fprintf(stderr, "HHCXU127E: IPv4 close() failed: %s\n",
-                strerror(errno));
-        return -1;
-    }
-    */
+    return TUNTAP_IOCtl( 0, SIOCAIFADDR, (char*)&hifr );
 }
 
+//
+// TUNTAP_SetRoute
+//
+// Add (bAdd = 1) or delete (bAdd = 0) an IPv4 route through the utun
+// itself, for the network pAddr4/iPfxLen or, with a /32, for the host
+// pAddr4 (network byte order), as 'route -n add -net pAddr4/iPfxLen
+// -interface utunX' would. hercifc ignores adding a route that's
+// already there, and deleting one that's already gone.
+//
+
+int             TUNTAP_SetRoute( char*  pszNetDevName,
+                                 BYTE*  pAddr4,
+                                 int    iPfxLen,
+                                 int    bAdd )
+{
+    struct hifr hifr;
+
+    if( !pszNetDevName || !*pszNetDevName )
+    {
+        // "Invalid net device name %s"
+        WRMSG( HHC00140, "E", pszNetDevName ? pszNetDevName : "NULL" );
+        return -1;
+    }
+    if (!pAddr4 || iPfxLen < 1 || iPfxLen > 32)
+        return -1;
+
+    memset( &hifr, 0, sizeof( hifr ) );
+    STRLCPY( hifr.rt4req.ifname, pszNetDevName );
+    memcpy( &hifr.rt4req.dst, pAddr4, sizeof( hifr.rt4req.dst ) );
+    hifr.rt4req.pfxlen = iPfxLen;
+    hifr.hifr_afamily  = HIFR_AF_INET4_ROUTE_DARWIN;
+
+    return TUNTAP_IOCtl( 0, bAdd ? HERC_RTADD4 : HERC_RTDEL4, (char*)&hifr );
+}
+
+#if defined( ENABLE_IPV6 )
+
+//
+// TUNTAP_SetUtunIPAddr6
+//
+// Assign the host side IPv6 address to the utun interface, with the
+// given prefix length (NULL means 128) and without a destination
+// address: macOS won't change a utun's IPv6 destination once set, so
+// the guest's addresses are reached through routes into the utun
+// instead (see TUNTAP_SetRoute6).
+//
+
+int             TUNTAP_SetUtunIPAddr6( char*  pszNetDevName,
+                                       char*  pszIPAddr6,
+                                       char*  pszPrefixSize6 )
+{
+    struct sockaddr_in6 addr, mask;
+    struct hifr hifr;
+    int    pfxlen, i;
+
+    if( !pszNetDevName || !*pszNetDevName )
+    {
+        // "Invalid net device name %s"
+        WRMSG( HHC00140, "E", pszNetDevName ? pszNetDevName : "NULL" );
+        return -1;
+    }
+
+    memset( &addr, 0, sizeof( addr ) );
+    addr.sin6_len    = sizeof( addr );
+    addr.sin6_family = AF_INET6;
+    if (!pszIPAddr6 || inet_pton( AF_INET6, pszIPAddr6, &addr.sin6_addr ) != 1)
+    {
+        // "Point-to-Point net device %s: Invalid host IPv6 address %s"
+        WRMSG( HHC05110, "E", pszNetDevName, pszIPAddr6 ? pszIPAddr6 : "NULL" );
+        return -1;
+    }
+
+    pfxlen = pszPrefixSize6 ? atoi( pszPrefixSize6 ) : 128;
+    if (pfxlen < 1 || pfxlen > 128)
+        pfxlen = 128;
+
+    memset( &mask, 0, sizeof( mask ) );
+    mask.sin6_len    = sizeof( mask );
+    mask.sin6_family = AF_INET6;
+    for (i = 0; i < 16; i++)
+    {
+        int bits = pfxlen - i*8;
+        mask.sin6_addr.s6_addr[i] = bits >= 8 ? 0xFF :
+                                    bits <= 0 ? 0x00 : (BYTE)(0xFF << (8 - bits));
+    }
+
+    memset( &hifr, 0, sizeof( hifr ) );
+    STRLCPY( hifr.in6_aliasreq.ifra_name, pszNetDevName );
+    hifr.in6_aliasreq.ifra_addr       = addr;
+    hifr.in6_aliasreq.ifra_prefixmask = mask;
+    hifr.in6_aliasreq.ifra_lifetime.ia6t_vltime = HERC_ND6_INFINITE_LIFETIME;
+    hifr.in6_aliasreq.ifra_lifetime.ia6t_pltime = HERC_ND6_INFINITE_LIFETIME;
+    hifr.hifr_afamily = HIFR_AF_INET6_ALIAS_DARWIN;
+
+    return TUNTAP_IOCtl( 0, HERC_SIOCAIFADDR_IN6, (char*)&hifr );
+}
+
+#endif // defined( ENABLE_IPV6 )
+
 #endif // defined( HAVE_NET_IF_UTUN_H )
+
+#if defined( HERC_TUN_ROUTE6 )
+
+//
+// TUNTAP_SetRoute6
+//
+// Add (bAdd != 0) or delete an IPv6 route through the TUN (Linux) or
+// utun (macOS) interface itself, for the prefix pAddr6/iPfxLen or, with
+// a /128, for the host pAddr6, as 'ip -6 route add pAddr6/iPfxLen dev
+// tunX' or 'route -n add -inet6 -prefixlen iPfxLen pAddr6 -interface
+// utunX' would. hercifc ignores adding a route that's already there,
+// and deleting one that's already gone.
+//
+
+int             TUNTAP_SetRoute6( char*  pszNetDevName,
+                                  BYTE*  pAddr6,
+                                  int    iPfxLen,
+                                  int    bAdd )
+{
+    struct hifr hifr;
+
+    if( !pszNetDevName || !*pszNetDevName )
+    {
+        // "Invalid net device name %s"
+        WRMSG( HHC00140, "E", pszNetDevName ? pszNetDevName : "NULL" );
+        return -1;
+    }
+    if (!pAddr6 || iPfxLen < 1 || iPfxLen > 128)
+        return -1;
+
+    memset( &hifr, 0, sizeof( hifr ) );
+    STRLCPY( hifr.rt6req.ifname, pszNetDevName );
+    memcpy( &hifr.rt6req.dst, pAddr6, sizeof( hifr.rt6req.dst ) );
+    hifr.rt6req.pfxlen = iPfxLen;
+    hifr.hifr_afamily  = HIFR_AF_INET6_ROUTE;
+
+    return TUNTAP_IOCtl( 0, bAdd ? HERC_RTADD6 : HERC_RTDEL6, (char*)&hifr );
+}
+
+#endif // defined( HERC_TUN_ROUTE6 )
+
+#if defined( HERC_TUN_PROXY )
+
+//
+// TUNTAP_SetProxy
+//
+// Publish (bAdd != 0) or withdraw a guest address pAddr (network byte
+// order, iFamily AF_INET or AF_INET6) on the host's LAN interface
+// pszLanIfName, so that the host answers ARP or Neighbor Solicitations
+// for it there: as 'ip neigh add proxy pAddr dev pszLanIfName' would on
+// Linux, or 'arp -s pAddr <MAC of pszLanIfName> pub only' on macOS
+// (IPv4 only). hercifc ignores publishing an address that's already
+// published, and withdrawing one that isn't.
+//
+
+int             TUNTAP_SetProxy( char*  pszLanIfName,
+                                 int    iFamily,
+                                 BYTE*  pAddr,
+                                 int    bAdd )
+{
+    struct hifr hifr;
+
+    if( !pszLanIfName || !*pszLanIfName )
+    {
+        // "Invalid net device name %s"
+        WRMSG( HHC00140, "E", pszLanIfName ? pszLanIfName : "NULL" );
+        return -1;
+    }
+    if (!pAddr || (iFamily != AF_INET && iFamily != AF_INET6))
+        return -1;
+
+    memset( &hifr, 0, sizeof( hifr ) );
+    STRLCPY( hifr.proxyreq.ifname, pszLanIfName );
+    hifr.proxyreq.af = iFamily;
+    memcpy( hifr.proxyreq.addr, pAddr, iFamily == AF_INET6 ? 16 : 4 );
+    hifr.hifr_afamily = HIFR_AF_PROXY;
+
+    return TUNTAP_IOCtl( 0, bAdd ? HERC_PROXYADD : HERC_PROXYDEL, (char*)&hifr );
+}
+
+#endif // defined( HERC_TUN_PROXY )
 
 //
 // TUNTAP_SetNetMask
@@ -1549,7 +1720,30 @@ static int      IFC_IOCtl( int fd, unsigned long int iRequest, char* argp )
 #if defined( HAVE_NET_IF_UTUN_H )
     case              SIOCAIFADDR:
         request_name="SIOCAIFADDR"; break;
+    case              HERC_RTADD4:
+        request_name="RTM_ADD inet"; break;
+    case              HERC_RTDEL4:
+        request_name="RTM_DELETE inet"; break;
+#if defined( ENABLE_IPV6 )
+    case              HERC_SIOCAIFADDR_IN6:
+        request_name="SIOCAIFADDR_IN6"; break;
+    case              HERC_RTADD6:
+        request_name="RTM_ADD inet6"; break;
+    case              HERC_RTDEL6:
+        request_name="RTM_DELETE inet6"; break;
+#endif
+#elif defined( HERC_TUN_ROUTE6 )
+    case              HERC_RTADD6:
+        request_name="SIOCADDRT inet6"; break;
+    case              HERC_RTDEL6:
+        request_name="SIOCDELRT inet6"; break;
 #endif // defined( HAVE_NET_IF_UTUN_H )
+#if defined( HERC_TUN_PROXY )
+    case              HERC_PROXYADD:
+        request_name="proxy add"; break;
+    case              HERC_PROXYDEL:
+        request_name="proxy delete"; break;
+#endif
 
     case              SIOCSIFDSTADDR:
         request_name="SIOCSIFDSTADDR"; break;
@@ -2000,22 +2194,45 @@ ssize_t UTUN__Read(int fildes, void *buf, size_t nbyte)
             return rc;  /* error or EOF */
 
         if (rc >= (ssize_t)sizeof(header) &&
-            header == htonl(AF_INET))    /* Ignore everything but
-                                            IPv4 datagrams; need to
-                                            fix this for IPv6 */
+            (header == htonl(AF_INET)
+#if defined( ENABLE_IPV6 )
+             || header == htonl(AF_INET6)
+#endif
+            ))
         {
             return rc - sizeof(header);
         }
 
-        /* If header is not AF_INET, loop and read again */
+        /* Neither IPv4 nor IPv6: ignore it and read again */
     }
 }
 
 ssize_t UTUN__Write(int fildes, void *buf, size_t nbyte)
 {
     struct iovec iov[2];
-    uint32_t header = htonl(AF_INET); /* Assume it's an IPv4 datagram;
-                                         need to fix this for IPv6 */
+    uint32_t header;
+    ssize_t rc;
+
+    /* The utun protocol family header must match the IP version */
+    if (nbyte < 1)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    switch (((BYTE*)buf)[0] >> 4)
+    {
+    case 4:
+        header = htonl(AF_INET);
+        break;
+#if defined( ENABLE_IPV6 )
+    case 6:
+        header = htonl(AF_INET6);
+        break;
+#endif
+    default:
+        errno = EAFNOSUPPORT;
+        return -1;
+    }
 
     iov[0].iov_base = &header;
     iov[0].iov_len = sizeof(header);
@@ -2023,7 +2240,10 @@ ssize_t UTUN__Write(int fildes, void *buf, size_t nbyte)
     iov[1].iov_base = buf;
     iov[1].iov_len = nbyte;
 
-    return writev(fildes, iov, 2) - iov[0].iov_len;
+    rc = writev(fildes, iov, 2);
+    if (rc < (ssize_t)sizeof(header))
+        return rc < 0 ? rc : 0;
+    return rc - sizeof(header);
 }
 
 #endif // defined( HAVE_NET_IF_UTUN_H )

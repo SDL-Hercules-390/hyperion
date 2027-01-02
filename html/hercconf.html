@@ -108,6 +108,7 @@ FISH TEST...
     <a href="#CONKPALV">CONKPALV</a>   (3,1,10)
     <a href="#LEGACYSENSEID">LEGACYSENSEID</a>   OFF
 
+    <a href="#SYNCSPIN">SYNCSPIN</a>   500
     <a href="#TIMERINT">TIMERINT</a>   DEFAULT
     <a href="#TODDRAG">TODDRAG</a>    1.0
     <a href="#DEVTMAX">DEVTMAX</a>    8
@@ -1746,6 +1747,18 @@ FISH TEST...
     Note that the SYSGPORT statement will be ignored and no listening port
     will be opened unless your configuration has a <a href="#device_types_table">
     SYSG device</a> defined.
+    <p>
+
+<a name="SYNCSPIN"></a>
+<dt><code>SYNCSPIN &nbsp; <em>nnnn</em></code>
+<dd><p>
+    Instructions such as IPTE, IDTE and SSKE must wait until every other CPU
+    has stopped accessing storage. <em>nnnn</em>, from 0 to 100000, specifies
+    how many times to check for that before going to sleep, which takes much
+    longer.
+    <p>
+    The default is 500. 0 means always sleep. Large values waste host
+    CPU time when there are more emulated CPUs than host CPUs.
     <p>
 
 <a name="TIMERINT"></a>
@@ -3806,6 +3819,30 @@ FISH TEST...
             <code>0600<b>.3</b> &nbsp; QETH &nbsp;<i>[arguments...]</i></code>
             </blockquote>
 
+        A QETH group can also have more than three devices, up to eight:
+        the read device, the write device and up to six data devices,
+        all defined in one statement:
+
+            <blockquote>
+            <code>0600<b>.4</b> &nbsp; QETH &nbsp;<i>[arguments...]</i></code><br>
+            <code>0600<b>-0603</b> &nbsp; QETH &nbsp;<i>[arguments...]</i></code>
+            </blockquote>
+
+        z/OS needs this to run an IPv4 (<code>IPAQENET</code>) and an IPv6
+        (<code>IPAQENET6</code>) interface on the same OSA: each interface
+        uses a data device of its own, from the <code>DATAPATH</code> list
+        of the TRLE. With the default (Layer&nbsp;3 TUN) transport, Hercules
+        delivers the inbound IPv4 packets to the data device of the interface
+        that started IPv4, and the IPv6 packets to the one that started
+        IPv6. See
+        <a href="herctcp.html#zosdual">z/OS dual stack on one QETH</a>.
+        Guests that use only one data device (such as z/VM and Linux) work
+        unchanged with such a group.
+
+        </p>
+
+        <p>
+
         You may also optionally use <code>OSA</code> or <code>OSD</code>
         as the device/emulation type instead of <code>QETH</code> if desired:
 
@@ -3837,11 +3874,10 @@ FISH TEST...
         <i>
         <b>Please also note</b> that the QETH (OSA) device is still considered to be an experimental
         driver still under development. Not all of the features or functionality
-        that real OSA devices have are currently supported. For example, the
-        current implementation only supports three devices: the read device,
-        the write device and the datapath device. Real OSA devices support
-        multiple datapath devices. Support for this feature is planned, but is
-        not yet implemented. Regardless, QETH (OSA) device support appears to be stable
+        that real OSA devices have are currently supported. For example,
+        several data devices are only used to separate IPv4 and IPv6 traffic
+        (one data device per interface, as z/OS uses them), not for traffic
+        priorities. Regardless, QETH (OSA) device support appears to be stable
         and has been working fine without any problems for several years now.
         </i>
 
@@ -3884,6 +3920,15 @@ FISH TEST...
                     For example, a value of 24 produces a subnet mask of 255.255.255.0.
                     Otherwise the subnet mask must be specify via the
                     <code>netmask</code> parameter.
+                    <p>
+                    In Layer&nbsp;3 mode on Linux (TUN) and macOS (utun) this
+                    address is the host's end of a point-to-point link whose
+                    other end is the first IPv4 address the guest registers.
+                    Each further guest address (another HOME address, a VIPA)
+                    gets a host route into the TUN of its own, removed again
+                    when the guest deletes the address. If the guest deletes the address at
+                    the other end of the link, another of its addresses takes
+                    its place.
 
                     <p>
 
@@ -3926,6 +3971,63 @@ FISH TEST...
                     For IPv6 the prefix size can have a value from 0 to 128. If
                     not specified a value of 128 is assumed. The prefix size
                     is used to produce an equivalent subnet mask.
+                    <p>
+                    This is the host's end of the link, so it must not be one
+                    of the guest's own addresses: in Layer&nbsp;3 mode on
+                    Linux and macOS a guest address equal to it is refused
+                    with message HHC05112W.
+                    Specifying a <code>/64</code> prefix is recommended:
+                    <ul>
+                    <li>On Linux the prefix size is what makes the kernel
+                        route the guest's prefix into the TUN interface.
+                    <li>On macOS (utun) Hercules assigns the address to the
+                        utun with this prefix size, and routes the whole
+                        prefix into the utun.
+                    </ul>
+                    Either way all the guest's addresses in the prefix can
+                    be reached. In Layer&nbsp;3 mode each guest address
+                    outside the prefix (e.g. a VIPA) gets a host route of
+                    its own into the TUN or utun from Hercules, removed
+                    again when the guest deletes the address. Without a
+                    prefix size every guest address gets a host route.
+                    <p>
+                    Leave the prefix size off when the guest's addresses are
+                    to come from the host LAN's own prefix (together with
+                    <code>proxy</code>, Linux only): with a <code>/64</code>
+                    from the LAN's prefix, the host would route the whole
+                    LAN prefix into the TUN. See
+                    <a href="herctcp.html#ipv6lan">The guest in the host's LAN</a>.
+                    <p>
+                    In Layer&nbsp;3 mode (and not with <code>tap</code>, nor on
+                    Windows) the emulated OSA acts as the guest's IPv6 router,
+                    as a real OSA-Express does neighbor discovery on behalf of
+                    its guest:
+                    <ul>
+                    <li>Neighbor Solicitations from the guest are answered by
+                        Hercules itself, both for address resolution and for
+                        reachability checks. The guest's Duplicate Address
+                        Detection probes are not answered (so they succeed),
+                        unless they are for the host's address or for the
+                        OSA's router address.
+                    <li>Router Solicitations are answered with a Router
+                        Advertisement, and an unsolicited one is sent every 200
+                        seconds once the guest has registered an IPv6 address.
+                        It makes the OSA's link-local address the guest's
+                        default router, and, when a prefix size below 128 is
+                        given, advertises the <code>ipaddr6</code> prefix as
+                        on-link; a <code>/64</code> prefix may also be used by
+                        the guest for stateless address autoconfiguration.
+                    <li>On macOS the guest's neighbor discovery and multicast
+                        listener messages are handled by Hercules only and are
+                        not passed to the utun interface.
+                    </ul>
+                    <p>
+                    The OSA's router address is derived from the guest's MAC
+                    address; specify <code>hwaddr</code> if the guest's default
+                    router address should stay the same across Hercules
+                    restarts.
+                    See <a href="herctcp.html#ipv6">IPv6 with the QETH device</a>
+                    for a complete example.
                     <p>
 
                 <dt><code>hwaddr &nbsp;<em>MAC</em></code>
@@ -4001,6 +4103,48 @@ FISH TEST...
                     <p>
                     Specify the same address as the default route in the
                     guest's TCP/IP profile.
+                    <p>
+
+                <dt><code>proxy &nbsp;<em>interface</em></code>
+                <dd><p>
+                    <b><i>Only available on Linux and macOS, in Layer&nbsp;3
+                    mode (not with <code>tap</code>)</i></b><br>
+                    Names the host's LAN interface (e.g. <code>eth0</code>,
+                    a bridge such as <code>br0</code>, or <code>en0</code> on
+                    macOS) on which Hercules publishes the guest's addresses,
+                    so that the guest can use addresses from the LAN's own
+                    subnets. The host then answers ARP requests and IPv6
+                    Neighbor Solicitations from other LAN hosts for the
+                    guest's addresses, and routes the traffic into the TUN or
+                    utun.
+                    <p>
+                    Each address is published when the guest registers it and
+                    withdrawn when the guest deletes it, or when the guest or
+                    Hercules stops; the host's own <code>ipaddr</code> and
+                    <code>ipaddr6</code> addresses are not published. It is
+                    the same as entering, for each guest address:
+                    <ul>
+                    <li>on Linux,
+                        <code>ip neigh add proxy <em>address</em> dev <em>interface</em></code>
+                        (IPv4) and
+                        <code>ip -6 neigh add proxy <em>address</em> dev <em>interface</em></code>
+                        (IPv6);
+                    <li>on macOS,
+                        <code>arp -s <em>address</em> <em>MAC-of-interface</em> pub only</code>
+                        (IPv4 only).
+                    </ul>
+                    <p>
+                    The host must forward IPv4 and IPv6 packets. On Linux the
+                    published IPv6 addresses are only answered for with
+                    <code>net.ipv6.conf.<em>interface</em>.proxy_ndp=1</code>;
+                    Hercules warns with message HHC05114W when it is 0.
+                    macOS cannot publish IPv6 addresses that are routed into
+                    a utun, so there the guest's IPv6 addresses need a prefix
+                    of their own that the LAN's router routes to the host,
+                    given as the prefix of <code>ipaddr6</code>. Hercules
+                    warns with message HHC05113W when <code>ipaddr6</code>
+                    has no prefix. See
+                    <a href="herctcp.html#ipv6lan">The guest in the host's LAN</a>.
                     <p>
 
                 <dt><code>mtu &nbsp;<em>bytes</em></code>

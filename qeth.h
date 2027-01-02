@@ -27,6 +27,9 @@
 /* Other miscellaneous constants                                     */
 /*-------------------------------------------------------------------*/
 #define OSA_GROUP_SIZE          3     /* Devices per OSA Adapter     */
+#define OSA_MAX_GROUP_SIZE      8     /* Read, write, and up to six  */
+                                      /* data devices                */
+#define OSA_MAX_DATAPATHS       (OSA_MAX_GROUP_SIZE - 2)
 #define OSA_PORTNO              0     /* OSA Port Number             */
 #define OSA_MAXIPV4            32     /* Max supported IPv4 addresses*/
 #define OSA_MAXIPV6            32     /* Max supported IPv6 addresses*/
@@ -177,6 +180,37 @@ typedef struct _QETH_ARP_PEND {
 
 
 /*-------------------------------------------------------------------*/
+/* OSA Data Path (one per ULP connection, i.e. per data device)      */
+/*-------------------------------------------------------------------*/
+typedef struct _OSA_DPATH {
+    U16   ddev;                 /* Data device number (ULP_SETUP)    */
+    BYTE  htulpconn[4];         /* Host token ulp connection         */
+    BYTE  gtulpconn[4];         /* Guest token ulp connection        */
+    BYTE  proto;                /* Protocols seen in its IPA cmds    */
+#define DPATH_IPV4      0x01
+#define DPATH_IPV6      0x02
+    BYTE  started;              /* STARTLAN seen, no STOPLAN since   */
+} OSA_DPATH;
+
+
+/*-------------------------------------------------------------------*/
+/* OSA Data Device State (one per group member; used by the members  */
+/* that become data devices, i.e. that run Activate Queues)          */
+/*-------------------------------------------------------------------*/
+typedef struct _OSA_DDS {
+    OSA_BAN  l3r;               /* Packets waiting for this device's */
+                                /* input queues (our NDP replies, or */
+                                /* TUN packets for its data path)    */
+    int   ppfd[2];              /* Thread signalling socket pipe     */
+                                /* [0] = read end, [1] = write end   */
+    int   rdpack;               /* Adapter in read packing mode      */
+    int   wrpack;               /* Adapter in write packing mode     */
+    int   iqPCI;                /* Input  Queue PCI was requested    */
+    int   oqPCI;                /* Output Queue PCI was requested    */
+} OSA_DDS;
+
+
+/*-------------------------------------------------------------------*/
 /* OSA Group Structure                                               */
 /*-------------------------------------------------------------------*/
 typedef struct _OSA_GRP {
@@ -186,8 +220,6 @@ typedef struct _OSA_GRP {
     LOCK    qlock;              /* Lock for above conditions         */
 
     OSA_BAN  idx;               /* IDX buffer anchor                 */
-
-    OSA_BAN  l3r;               /* Layer 3 response buffer anchor    */
 
     char *ttdev;                /* Interface path name               */
     char  ttifname[IFNAMSIZ];   /* Interface network name            */
@@ -203,6 +235,10 @@ typedef struct _OSA_GRP {
     char *ttipaddr6;            /* IPv6 address of the interface     */
     char *ttpfxlen6;            /* IPv6 Prefix length of interface   */
 
+    char *ttproxy;              /* Host LAN interface on which the   */
+                                /* guest's addresses are published   */
+                                /* (proxy ARP/NDP), or NULL          */
+
     char *ttchpid;              /* chpid                             */
 
     BYTE  confipaddr4[4];       /* IPv4 address of the interface in  */
@@ -216,6 +252,11 @@ typedef struct _OSA_GRP {
                                 /* contains the binary equivalent of */
                                 /* the ttipaddr6 string.             */
     BYTE  confpfxmask6[16];     /* IPv6 prefix mask (zeroes then ff) */
+    BYTE  tunpeer4[4];          /* Guest IPv4 address used as the    */
+                                /* TUN point-to-point destination    */
+    BYTE  tunpeer4set;          /* 1 = tunpeer4 is set (TUN, utun)   */
+    time_t ra_last;             /* Last unsolicited IPv6 Router      */
+                                /* Advertisement (0 = none yet)      */
 
  OSA_IPV4 ipaddr4[OSA_MAXIPV4]; /* Locally recognised IPv4 addresses */
  OSA_IPV6 ipaddr6[OSA_MAXIPV6]; /* Locally recognised IPv6 addresses */
@@ -261,14 +302,8 @@ typedef struct _OSA_GRP {
 
     int   l3;                   /* Adapter in layer 3 mode           */
     int   l2tap;                /* Opt-in: TAP+bridge transport      */
-    int   rdpack;               /* Adapter in read packing mode      */
-    int   wrpack;               /* Adapter in write packing mode     */
-    int   iqPCI;                /* Input  Queue PCI was requested    */
-    int   oqPCI;                /* Output Queue PCI was requested    */
 
     int   ttfd;                 /* File Descriptor TUNTAP Device     */
-    int   ppfd[2];              /* Thread signalling socket pipe     */
-                                /* [0] = read end, [1] = write end   */
 
     U32   seqnumth;             /* MPC_TH sequence number            */
     U32   seqnumis;             /* MPC_RRH sequence number issuer    */
@@ -297,6 +332,12 @@ typedef struct _OSA_GRP {
     BYTE  gtcmconn[4];          /* Guest token cm connection         */
     BYTE  gtulpfilt[4];         /* Guest token ulp filter            */
     BYTE  gtulpconn[4];         /* Guest token ulp connection        */
+
+    OSA_DPATH dpath[OSA_MAX_DATAPATHS]; /* Data paths set up so far  */
+    int       ndpath;           /* Number of entries in dpath        */
+    DEVBLK   *dpdev;            /* Data device whose Activate Queues */
+                                /* loop reads the TUN (NULL = none)  */
+    OSA_DDS   dds[OSA_MAX_GROUP_SIZE]; /* Per member data device state */
 
 #if defined( ENABLE_IPV6 )
     BYTE  iaDriveMACAddr[IFHWADDRLEN];   /* MAC address (Driver)     */

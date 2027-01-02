@@ -691,6 +691,58 @@ int ext_cmd(int argc, char *argv[], char *cmdline)
 }
 
 /*-------------------------------------------------------------------*/
+/* syncspin - display or set how long CPUs spin to synchronize       */
+/*-------------------------------------------------------------------*/
+int syncspin_cmd( int argc, char *argv[], char *cmdline )
+{
+    char buf[25];
+    UNREFERENCED( cmdline );
+
+    UPPER_ARGV_0( argv );
+
+    if (argc > 2)
+    {
+        // "Invalid command usage. Type 'help %s' for assistance."
+        WRMSG( HHC02299, "E", argv[0] );
+        return -1;
+    }
+
+    if (argc == 2)  /* Define a new value? */
+    {
+        int spins = 0; BYTE c;
+
+        if (0
+            || sscanf( argv[1], "%d%c", &spins, &c ) != 1
+            || spins < 0
+            || spins > MAX_SYNC_SPINS
+        )
+        {
+            // "Invalid argument %s%s"
+            WRMSG( HHC02205, "E", argv[1], ": must be n where 0 <= n <= "
+                QSTR( MAX_SYNC_SPINS ));
+            return -1;
+        }
+
+        sysblk.sync_spins = spins;
+
+        if (MLVL( VERBOSE ))
+        {
+            MSGBUF( buf, "%d", sysblk.sync_spins );
+            // "%-14s set to %s"
+            WRMSG( HHC02204, "I", argv[0], buf );
+        }
+    }
+    else
+    {
+        MSGBUF( buf, "%d", sysblk.sync_spins );
+        // "%-14s: %s"
+        WRMSG( HHC02203, "I", argv[0], buf );
+    }
+
+    return 0;
+}
+
+/*-------------------------------------------------------------------*/
 /* timerint - display or set the timer interval                      */
 /*-------------------------------------------------------------------*/
 int timerint_cmd( int argc, char *argv[], char *cmdline )

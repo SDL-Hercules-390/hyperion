@@ -6,6 +6,7 @@ EXTRA_DIST =                    \
      3211.pdf                   \
      3211.rexx                  \
      3211.tst                   \
+     aeslong.tst                \
      agf.assemble               \
      agf.listing                \
      agf.tst                    \
@@ -260,6 +261,7 @@ EXTRA_DIST =                    \
      cxgbr.txt                  \
      cxgtr.txt                  \
      dc-float.asm               \
+     decimal.tst                \
      dfltcc.tst                 \
      dfltcc_codec_test.c        \
      dfp-080-from-packed.asm    \
@@ -316,6 +318,7 @@ EXTRA_DIST =                    \
      GH615.tst                  \
      hetbsf-bzip2.het           \
      hetbsf.het                 \
+     halt-subchannel.tst        \
      hetbsf.tst                 \
      iedtr.txt                  \
      ifelse.tst                 \
@@ -485,6 +488,7 @@ EXTRA_DIST =                    \
      pfpo.core                  \
      pfpo.list                  \
      PFPO.pdf                   \
+     pfpo-conv.tst              \
      pfpo.tst                   \
      plo-01-extension.asm       \
      plo-01-extension.core      \
@@ -496,6 +500,7 @@ EXTRA_DIST =                    \
      plo-02-extension-armode.list \
      plo-02-extension-armode.pdf  \
      plo-02-extension-armode.tst  \
+     plo-03-faults.tst          \
      popcnt.txt                 \
      pr.subtst                  \
      pr.tst                     \
@@ -591,6 +596,7 @@ EXTRA_DIST =                    \
      str-001-clst.pdf           \
      str-001-mvst.pdf           \
      str-001-srst.pdf           \
+     synccpu.tst                \
      TRE-01-basic.asm           \
      TRE-01-basic.core          \
      TRE-01-basic.list          \
@@ -657,7 +663,9 @@ EXTRA_DIST =                    \
      text2tst.rexx              \
      thder.txt                  \
      timeout.tst                \
+     tpei.tst                   \
      trace.txt                  \
+     trap-01-basic.tst          \
      trte.txt                   \
      wild.assemble              \
      wild.listing               \

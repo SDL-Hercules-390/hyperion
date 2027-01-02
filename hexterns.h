@@ -59,7 +59,7 @@ void release_config ( void* );
 CONF_DLL_IMPORT DEVBLK *find_device_by_devnum (U16 lcss, U16 devnum);
 DEVBLK *find_device_by_subchan (U32 ioid);
 int  attach_device (U16 lcss, U16 devnum, const char *devtype, int addargc,
-        char *addargv[], int numconfdev);
+        char *addargv[], int numconfdev, int totconfdev);
 int  detach_device (U16 lcss, U16 devnum);
 int  define_device (U16 lcss, U16 olddev, U16 newdev);
 CONF_DLL_IMPORT int  group_device(DEVBLK *dev, int members);

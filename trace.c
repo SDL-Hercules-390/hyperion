@@ -496,6 +496,20 @@ int  size;
 } /* end function ARCH_DEP(trace_br) */
 
 
+/*-------------------------------------------------------------------*/
+/* Recognize the trace exceptions of a 31-bit branch trace entry,    */
+/* without forming it. For TRAP, whose branch address is fetched     */
+/* after the trace exceptions are recognized.                        */
+/*-------------------------------------------------------------------*/
+void ARCH_DEP(trace_br_check) (REGS *regs)
+{
+RADR ag;
+
+    ARCH_DEP(get_trace_entry) (&ag, sizeof(TRACE_F2_BR), regs);
+
+} /* end function ARCH_DEP(trace_br_check) */
+
+
 #if defined(FEATURE_SUBSPACE_GROUP)
 /*-------------------------------------------------------------------*/
 /* Form implicit BSG trace entry                                     */

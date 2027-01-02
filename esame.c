@@ -200,8 +200,6 @@ DEF_INST(trap2)
 {
     E(inst, regs);
 
-    /* All control instructions are restricted in transaction mode */
-    TXF_INSTR_CHECK( regs );
     UNREFERENCED(inst);
 
     ARCH_DEP(trap_x) (0, regs, 0);
@@ -220,9 +218,6 @@ int     b2;                             /* Base of effective addr    */
 VADR    effective_addr2;                /* Effective address         */
 
     S(inst, regs, b2, effective_addr2);
-
-    /* All control instructions are restricted in transaction mode */
-    TXF_INSTR_CHECK( regs );
 
     ARCH_DEP(trap_x) (1, regs, effective_addr2);
 

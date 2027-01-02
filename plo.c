@@ -18,6 +18,30 @@
 #include "inline.h"
 
 #if defined(FEATURE_PERFORM_LOCKED_OPERATION)
+/*-------------------------------------------------------------------*/
+/* Access an operand whose address is in the parameter list. In ar   */
+/* mode this is done with its ALET in ar3. When r3 is the same as b2 */
+/* or b4, ar3 is then restored, for the accesses that still use it.  */
+/*-------------------------------------------------------------------*/
+#undef  PLO_OPERAND
+#define PLO_OPERAND( _alet, _access )                                 \
+do {                                                                  \
+    U32 ar3 = regs->AR( r3 );                                         \
+    bool armode = !REAL_MODE( &regs->psw )                            \
+               && ACCESS_REGISTER_MODE( &regs->psw );                 \
+    if (armode)                                                       \
+    {                                                                 \
+        regs->AR( r3 ) = (_alet);                                     \
+        SET_AEA_AR( regs, r3 );                                       \
+    }                                                                 \
+    _access;                                                          \
+    if (armode && (r3 == b2 || r3 == b4))                             \
+    {                                                                 \
+        regs->AR( r3 ) = ar3;                                         \
+        SET_AEA_AR( regs, r3 );                                       \
+    }                                                                 \
+} while (0)
+
 int ARCH_DEP(plo_cl) (int r1, int r3, VADR effective_addr2, int b2,
                               VADR effective_addr4, int b4, REGS *regs)
 {
@@ -77,8 +101,6 @@ VADR op4addr;
             if(r3 == 0)
                 ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
             op4alet = ARCH_DEP(wfetch4)(effective_addr4 + 68, b4, regs);
-            regs->AR(r3) = op4alet;
-            SET_AEA_AR(regs, r3);
         }
 
         /* Load address of operand 4 */
@@ -91,7 +113,7 @@ VADR op4addr;
         DW_CHECK(op4addr, regs);
 
         /* Load operand 4, using ar3 when in ar mode */
-        op4 = ARCH_DEP(vfetch8)(op4addr, r3, regs);
+        PLO_OPERAND( op4alet, op4 = ARCH_DEP(vfetch8)(op4addr, r3, regs) );
 
         /* replace the 3rd operand with the 4th operand */
         ARCH_DEP(wstore8)(op4, effective_addr4 + 40, b4, regs);
@@ -170,8 +192,6 @@ VADR op4addr;
             if(r3 == 0)
                 ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
             op4alet = ARCH_DEP(wfetch4)(effective_addr4 + 68, b4, regs);
-            regs->AR(r3) = op4alet;
-            SET_AEA_AR(regs, r3);
         }
 
         /* Load address of operand 4 */
@@ -180,7 +200,7 @@ VADR op4addr;
         QW_CHECK(op4addr, regs);
 
         /* Load operand 4, using ar3 when in ar mode */
-        ARCH_DEP(vfetchc) ( op4, 16-1, op4addr, r3, regs );
+        PLO_OPERAND( op4alet, ARCH_DEP(vfetchc) ( op4, 16-1, op4addr, r3, regs ) );
 
         /* replace the 3rd operand with the 4th operand */
         ARCH_DEP(wstorec) ( op4, 16-1, effective_addr4 + 32, b4, regs );
@@ -209,6 +229,10 @@ U32 op2;
 
     ODD_CHECK(r1, regs);
     FW_CHECK(effective_addr2, regs);
+
+    /* Verify store access to 2nd operand, even if only fetched */
+    ARCH_DEP(validate_operand) (effective_addr2, b2, 4-1,
+        ACCTYPE_WRITE_SKP, regs);
 
     /* Load second operand from operand address  */
     op2 = ARCH_DEP(vfetch4) ( effective_addr2, b2, regs );
@@ -248,6 +272,10 @@ U64 op1c,
     /* Load first op compare value */
     op1c = ARCH_DEP(wfetch8)(effective_addr4 + 8, b4, regs);
 
+    /* Verify store access to 2nd operand, even if only fetched */
+    ARCH_DEP(validate_operand) (effective_addr2, b2, 8-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     /* Load 2nd operand */
     op2 = ARCH_DEP(vfetch8)(effective_addr2, b2, regs);
 
@@ -283,6 +311,10 @@ U64 op2;
 
     ODD_CHECK(r1, regs);
     DW_CHECK(effective_addr2, regs);
+
+    /* Verify store access to 2nd operand, even if only fetched */
+    ARCH_DEP(validate_operand) (effective_addr2, b2, 8-1,
+        ACCTYPE_WRITE_SKP, regs);
 
     /* Load second operand from operand address  */
     op2 = ARCH_DEP(vfetch8) ( effective_addr2, b2, regs );
@@ -324,6 +356,10 @@ BYTE op1c[16],
     /* Load first op compare value */
     ARCH_DEP(vfetchc) ( op1c, 16-1, effective_addr4 + 0, b4, regs );
 
+    /* Verify store access to 2nd operand, even if only fetched */
+    ARCH_DEP(validate_operand) (effective_addr2, b2, 16-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     /* Load 2nd operand */
     ARCH_DEP(vfetchc) ( op2, 16-1, effective_addr2, b2, regs );
 
@@ -358,6 +394,10 @@ U32 op2,
     FW_CHECK(effective_addr2, regs);
     FW_CHECK(effective_addr4, regs);
 
+    /* Verify store access to 2nd operand, even if only fetched */
+    ARCH_DEP(validate_operand) (effective_addr2, b2, 4-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     /* Load second operands from operand addresses  */
     op2 = ARCH_DEP(vfetch4) ( effective_addr2, b2, regs );
 
@@ -369,6 +409,8 @@ U32 op2,
     }
     else
     {
+        ARCH_DEP(validate_operand) (effective_addr4, b4, 4-1,
+            ACCTYPE_WRITE_SKP, regs);
         op4 = ARCH_DEP(vfetch4) ( effective_addr4, b4, regs );
 
         /* Compare operand with register contents */
@@ -381,10 +423,6 @@ U32 op2,
         }
         else
         {
-            /* Verify access to 2nd operand */
-            ARCH_DEP(validate_operand) (effective_addr2, b2, 4-1,
-                ACCTYPE_WRITE_SKP, regs);
-
             /* If equal, store replacement and set cc=0 */
             ARCH_DEP(vstore4) ( regs->GR_L(r3+1), effective_addr4, b4, regs );
             ARCH_DEP(vstore4) ( regs->GR_L(r1+1), effective_addr2, b2, regs );
@@ -416,6 +454,10 @@ VADR op4addr;
     /* load 1st op compare value from the pl */
     op1c = ARCH_DEP(wfetch8)(effective_addr4 + 8, b4, regs);
 
+    /* Verify store access to 2nd operand, even if only fetched */
+    ARCH_DEP(validate_operand) (effective_addr2, b2, 8-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     /* load 2nd operand */
     op2 = ARCH_DEP(vfetch8)(effective_addr2, b2, regs);
 
@@ -438,8 +480,6 @@ VADR op4addr;
             if(r3 == 0)
                 ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
             op4alet = ARCH_DEP(wfetch4)(effective_addr4 + 68, b4, regs);
-            regs->AR(r3) = op4alet;
-            SET_AEA_AR(regs, r3);
         }
 
         /* Load address of operand 4 */
@@ -452,7 +492,9 @@ VADR op4addr;
         DW_CHECK(op4addr, regs);
 
         /* Load operand 4, using ar3 when in ar mode */
-        op4 = ARCH_DEP(vfetch8)(op4addr, r3, regs);
+        PLO_OPERAND( op4alet,
+            ARCH_DEP(validate_operand) (op4addr, r3, 8-1, ACCTYPE_WRITE_SKP, regs) );
+        PLO_OPERAND( op4alet, op4 = ARCH_DEP(vfetch8)(op4addr, r3, regs) );
 
         if(op3c != op4)
         {
@@ -466,12 +508,8 @@ VADR op4addr;
             op1r = ARCH_DEP(wfetch8)(effective_addr4 + 24, b4, regs);
             op3r = ARCH_DEP(wfetch8)(effective_addr4 + 56, b4, regs);
 
-            /* Verify access to 2nd operand */
-            ARCH_DEP(validate_operand) (effective_addr2, b2, 8-1,
-                ACCTYPE_WRITE_SKP, regs);
-
             /* Store 3rd op replacement at 4th op */
-            ARCH_DEP(vstore8)(op3r, op4addr, r3, regs);
+            PLO_OPERAND( op4alet, ARCH_DEP(vstore8)(op3r, op4addr, r3, regs) );
 
             /* Store 1st op replacement at 2nd op */
             ARCH_DEP(vstore8)(op1r, effective_addr2, b2, regs);
@@ -494,6 +532,10 @@ U64 op2,
     DW_CHECK(effective_addr2, regs);
     DW_CHECK(effective_addr4, regs);
 
+    /* Verify store access to 2nd operand, even if only fetched */
+    ARCH_DEP(validate_operand) (effective_addr2, b2, 8-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     /* Load second operands from operand addresses  */
     op2 = ARCH_DEP(vfetch8) ( effective_addr2, b2, regs );
 
@@ -505,6 +547,8 @@ U64 op2,
     }
     else
     {
+        ARCH_DEP(validate_operand) (effective_addr4, b4, 8-1,
+            ACCTYPE_WRITE_SKP, regs);
         op4 = ARCH_DEP(vfetch8) ( effective_addr4, b4, regs );
 
         /* Compare operand with register contents */
@@ -517,10 +561,6 @@ U64 op2,
         }
         else
         {
-            /* Verify access to 2nd operand */
-            ARCH_DEP(validate_operand) (effective_addr2, b2, 4-1,
-                ACCTYPE_WRITE_SKP, regs);
-
             /* If equal, store replacement and set cc=0 */
             ARCH_DEP(vstore8) ( regs->GR_G(r3+1), effective_addr4, b4, regs );
             ARCH_DEP(vstore8) ( regs->GR_G(r1+1), effective_addr2, b2, regs );
@@ -554,6 +594,10 @@ VADR op4addr;
     /* load 1st op compare value from the pl */
     ARCH_DEP(vfetchc) ( op1c, 16-1, effective_addr4 + 0, b4, regs );
 
+    /* Verify store access to 2nd operand, even if only fetched */
+    ARCH_DEP(validate_operand) (effective_addr2, b2, 16-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     /* load 2nd operand */
     ARCH_DEP(vfetchc) ( op2, 16-1, effective_addr2, b2, regs );
 
@@ -576,8 +620,6 @@ VADR op4addr;
             if(r3 == 0)
                 ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
             op4alet = ARCH_DEP(wfetch4)(effective_addr4 + 68, b4, regs);
-            regs->AR(r3) = op4alet;
-            SET_AEA_AR(regs, r3);
         }
 
         /* Load address of operand 4 */
@@ -586,7 +628,9 @@ VADR op4addr;
         QW_CHECK(op4addr, regs);
 
         /* Load operand 4, using ar3 when in ar mode */
-        ARCH_DEP(vfetchc) ( op4, 16-1, op4addr, r3, regs );
+        PLO_OPERAND( op4alet,
+            ARCH_DEP(validate_operand) (op4addr, r3, 16-1, ACCTYPE_WRITE_SKP, regs) );
+        PLO_OPERAND( op4alet, ARCH_DEP(vfetchc) ( op4, 16-1, op4addr, r3, regs ) );
 
         if(memcmp(op3c,op4,16) != 0)
         {
@@ -600,12 +644,8 @@ VADR op4addr;
             ARCH_DEP(wfetchc) ( op1r, 16-1, effective_addr4 + 16, b4, regs );
             ARCH_DEP(wfetchc) ( op3r, 16-1, effective_addr4 + 48, b4, regs );
 
-            /* Verify access to 2nd operand */
-            ARCH_DEP(validate_operand) (effective_addr2, b2, 16-1,
-                ACCTYPE_WRITE_SKP, regs);
-
             /* Store 3rd op replacement at 4th op */
-            ARCH_DEP(vstorec) ( op3r, 16-1, op4addr, r3, regs);
+            PLO_OPERAND( op4alet, ARCH_DEP(vstorec) ( op3r, 16-1, op4addr, r3, regs) );
 
             /* Store 1st op replacement at 2nd op */
             ARCH_DEP(vstorec) ( op1r, 16-1, effective_addr2, b2, regs);
@@ -627,16 +667,16 @@ U32 op2;
     FW_CHECK(effective_addr2, regs);
     FW_CHECK(effective_addr4, regs);
 
+    /* Verify store access to 2nd operand, even if only fetched */
+    ARCH_DEP(validate_operand) (effective_addr2, b2, 4-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     /* Load second operand from operand address  */
     op2 = ARCH_DEP(vfetch4) ( effective_addr2, b2, regs );
 
     /* Compare operand with register contents */
     if ( regs->GR_L(r1) == op2)
     {
-        /* Verify access to 2nd operand */
-        ARCH_DEP(validate_operand) (effective_addr2, b2, 4-1,
-            ACCTYPE_WRITE_SKP, regs);
-
         /* If equal, store replacement and set cc=0 */
         ARCH_DEP(vstore4) ( regs->GR_L(r3), effective_addr4, b4, regs );
         ARCH_DEP(vstore4) ( regs->GR_L(r1+1), effective_addr2, b2, regs );
@@ -669,16 +709,17 @@ VADR op4addr;
     DW_CHECK(effective_addr4, regs);
 
     op1c = ARCH_DEP(wfetch8)(effective_addr4 + 8, b4, regs);
+
+    /* Verify store access to 2nd operand, even if only fetched */
+    ARCH_DEP(validate_operand) (effective_addr2, b2, 8-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     op2 = ARCH_DEP(vfetch8)(effective_addr2, b2, regs);
 
     if(op1c == op2)
     {
         op1r = ARCH_DEP(wfetch8)(effective_addr4 + 24, b4, regs);
         op3 = ARCH_DEP(wfetch8)(effective_addr4 + 56, b4, regs);
-
-        /* Verify access to 2nd operand */
-        ARCH_DEP(validate_operand) (effective_addr2, b2, 8-1,
-            ACCTYPE_WRITE_SKP, regs);
 
         /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -687,8 +728,6 @@ VADR op4addr;
             if(r3 == 0)
                 ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
             op4alet = ARCH_DEP(wfetch4)(effective_addr4 + 68, b4, regs);
-            regs->AR(r3) = op4alet;
-            SET_AEA_AR(regs, r3);
         }
 
         /* Load address of operand 4 */
@@ -700,7 +739,7 @@ VADR op4addr;
         op4addr &= ADDRESS_MAXWRAP(regs);
         DW_CHECK(op4addr, regs);
 
-        ARCH_DEP(vstore8)(op3, op4addr, r3, regs);
+        PLO_OPERAND( op4alet, ARCH_DEP(vstore8)(op3, op4addr, r3, regs) );
         ARCH_DEP(vstore8)(op1r, effective_addr2, b2, regs);
 
         return 0;
@@ -726,16 +765,16 @@ U64 op2;
     DW_CHECK(effective_addr2, regs);
     DW_CHECK(effective_addr4, regs);
 
+    /* Verify store access to 2nd operand, even if only fetched */
+    ARCH_DEP(validate_operand) (effective_addr2, b2, 8-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     /* Load second operand from operand address  */
     op2 = ARCH_DEP(vfetch8) ( effective_addr2, b2, regs );
 
     /* Compare operand with register contents */
     if ( regs->GR_G(r1) == op2)
     {
-        /* Verify access to 2nd operand */
-        ARCH_DEP(validate_operand) (effective_addr2, b2, 8-1,
-            ACCTYPE_WRITE_SKP, regs);
-
         /* If equal, store replacement and set cc=0 */
         ARCH_DEP(vstore8) ( regs->GR_G(r3), effective_addr4, b4, regs );
         ARCH_DEP(vstore8) ( regs->GR_G(r1+1), effective_addr2, b2, regs );
@@ -770,16 +809,17 @@ VADR op4addr;
     DW_CHECK(effective_addr4, regs);
 
     ARCH_DEP(vfetchc) ( op1c, 16-1, effective_addr4 + 0, b4, regs );
+
+    /* Verify store access to 2nd operand, even if only fetched */
+    ARCH_DEP(validate_operand) (effective_addr2, b2, 16-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     ARCH_DEP(vfetchc) ( op2, 16-1, effective_addr2, b2, regs );
 
     if(memcmp(op1c,op2,16) == 0)
     {
         ARCH_DEP(wfetchc) ( op1r, 16-1, effective_addr4 + 16, b4, regs );
         ARCH_DEP(wfetchc) ( op3, 16-1, effective_addr4 + 48, b4, regs );
-
-        /* Verify access to 2nd operand */
-        ARCH_DEP(validate_operand) (effective_addr2, b2, 16-1,
-            ACCTYPE_WRITE_SKP, regs);
 
         /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -788,8 +828,6 @@ VADR op4addr;
             if(r3 == 0)
                 ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
             op4alet = ARCH_DEP(wfetch4)(effective_addr4 + 68, b4, regs);
-            regs->AR(r3) = op4alet;
-            SET_AEA_AR(regs, r3);
         }
 
         /* Load address of operand 4 */
@@ -797,7 +835,7 @@ VADR op4addr;
         op4addr &= ADDRESS_MAXWRAP(regs);
         QW_CHECK(op4addr, regs);
 
-        ARCH_DEP(vstorec)(op3, 16-1, op4addr, r3, regs);
+        PLO_OPERAND( op4alet, ARCH_DEP(vstorec)(op3, 16-1, op4addr, r3, regs) );
         ARCH_DEP(vstorec)(op1r, 16-1, effective_addr2, b2, regs);
 
         return 0;
@@ -829,16 +867,16 @@ VADR op4addr,
     FW_CHECK(effective_addr2, regs);
     FW_CHECK(effective_addr4, regs);
 
+    /* Verify store access to 2nd operand, even if only fetched */
+    ARCH_DEP(validate_operand) (effective_addr2, b2, 4-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     op2 = ARCH_DEP(vfetch4)(effective_addr2, b2, regs);
     op3 = ARCH_DEP(wfetch4)(effective_addr4 + 60, b4, regs);
     op5 = ARCH_DEP(wfetch4)(effective_addr4 + 92, b4, regs);
 
     if(regs->GR_L(r1) == op2)
     {
-
-        /* Verify access to 2nd operand */
-        ARCH_DEP(validate_operand) (effective_addr2, b2, 4-1,
-            ACCTYPE_WRITE_SKP, regs);
 
         /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -848,8 +886,6 @@ VADR op4addr,
                 ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
             op4alet = ARCH_DEP(wfetch4)(effective_addr4 + 68, b4, regs);
             op6alet = ARCH_DEP(wfetch4)(effective_addr4 + 100, b4, regs);
-            regs->AR(r3) = op6alet;
-            SET_AEA_AR(regs, r3);
         }
 
         /* Load address of operand 4 */
@@ -871,23 +907,14 @@ VADR op4addr,
         FW_CHECK(op6addr, regs);
 
         /* Verify access to 6th operand */
-        ARCH_DEP(validate_operand) (op6addr, r3, 4-1,ACCTYPE_WRITE_SKP, regs);
+        PLO_OPERAND( op6alet,
+            ARCH_DEP(validate_operand) (op6addr, r3, 4-1,ACCTYPE_WRITE_SKP, regs) );
 
         /* Store 3th op at 4th op */
-        if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-        {
-            regs->AR(r3) = op4alet;
-            SET_AEA_AR(regs, r3);
-        }
-        ARCH_DEP(vstore4)(op3, op4addr, r3, regs);
+        PLO_OPERAND( op4alet, ARCH_DEP(vstore4)(op3, op4addr, r3, regs) );
 
         /* Store 5th op at 6th op */
-        if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-        {
-            regs->AR(r3) = op6alet;
-            SET_AEA_AR(regs, r3);
-        }
-        ARCH_DEP(vstore4)(op5, op6addr, r3, regs);
+        PLO_OPERAND( op6alet, ARCH_DEP(vstore4)(op5, op6addr, r3, regs) );
 
         /* Store 1st op at 2nd op */
         ARCH_DEP(vstore4)(regs->GR_L(r1+1), effective_addr2, b2, regs);
@@ -922,6 +949,11 @@ VADR op4addr,
     DW_CHECK(effective_addr4, regs);
 
     op1c = ARCH_DEP(wfetch8)(effective_addr4 + 8, b4, regs);
+
+    /* Verify store access to 2nd operand, even if only fetched */
+    ARCH_DEP(validate_operand) (effective_addr2, b2, 8-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     op2 = ARCH_DEP(vfetch8)(effective_addr2, b2, regs);
 
     if(op1c == op2)
@@ -929,10 +961,6 @@ VADR op4addr,
         op1r = ARCH_DEP(wfetch8)(effective_addr4 + 24, b4, regs);
         op3 = ARCH_DEP(wfetch8)(effective_addr4 + 56, b4, regs);
         op5 = ARCH_DEP(wfetch8)(effective_addr4 + 88, b4, regs);
-
-        /* Verify access to 2nd operand */
-        ARCH_DEP(validate_operand) (effective_addr2, b2, 8-1,
-            ACCTYPE_WRITE_SKP, regs);
 
         /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -942,8 +970,6 @@ VADR op4addr,
                 ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
             op4alet = ARCH_DEP(wfetch4)(effective_addr4 + 68, b4, regs);
             op6alet = ARCH_DEP(wfetch4)(effective_addr4 + 100, b4, regs);
-            regs->AR(r3) = op6alet;
-            SET_AEA_AR(regs, r3);
         }
 
         /* Load address of operand 4 */
@@ -965,23 +991,14 @@ VADR op4addr,
         DW_CHECK(op6addr, regs);
 
         /* Verify access to 6th operand */
-        ARCH_DEP(validate_operand) (op6addr, r3, 8-1, ACCTYPE_WRITE_SKP, regs);
+        PLO_OPERAND( op6alet,
+            ARCH_DEP(validate_operand) (op6addr, r3, 8-1, ACCTYPE_WRITE_SKP, regs) );
 
         /* Store 3th op at 4th op */
-        if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-        {
-            regs->AR(r3) = op4alet;
-            SET_AEA_AR(regs, r3);
-        }
-        ARCH_DEP(vstore8)(op3, op4addr, r3, regs);
+        PLO_OPERAND( op4alet, ARCH_DEP(vstore8)(op3, op4addr, r3, regs) );
 
         /* Store 5th op at 6th op */
-        if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-        {
-            regs->AR(r3) = op6alet;
-            SET_AEA_AR(regs, r3);
-        }
-        ARCH_DEP(vstore8)(op5, op6addr, r3, regs);
+        PLO_OPERAND( op6alet, ARCH_DEP(vstore8)(op5, op6addr, r3, regs) );
 
         /* Store 1st op replacement at 2nd op */
         ARCH_DEP(vstore8)(op1r, effective_addr2, b2, regs);
@@ -1013,16 +1030,16 @@ VADR op4addr,
     DW_CHECK(effective_addr2, regs);
     DW_CHECK(effective_addr4, regs);
 
+    /* Verify store access to 2nd operand, even if only fetched */
+    ARCH_DEP(validate_operand) (effective_addr2, b2, 8-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     op2 = ARCH_DEP(vfetch8)(effective_addr2, b2, regs);
 
     if(regs->GR_G(r1) == op2)
     {
         op3 = ARCH_DEP(wfetch8)(effective_addr4 + 56, b4, regs);
         op5 = ARCH_DEP(wfetch8)(effective_addr4 + 88, b4, regs);
-
-        /* Verify access to 2nd operand */
-        ARCH_DEP(validate_operand) (effective_addr2, b2, 8-1,
-            ACCTYPE_WRITE_SKP, regs);
 
         /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -1032,8 +1049,6 @@ VADR op4addr,
                 ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
             op4alet = ARCH_DEP(wfetch4)(effective_addr4 + 68, b4, regs);
             op6alet = ARCH_DEP(wfetch4)(effective_addr4 + 100, b4, regs);
-            regs->AR(r3) = op6alet;
-            SET_AEA_AR(regs, r3);
         }
 
         /* Load address of operand 4 */
@@ -1047,23 +1062,14 @@ VADR op4addr,
         DW_CHECK(op6addr, regs);
 
         /* Verify access to 6th operand */
-        ARCH_DEP(validate_operand) (op6addr, r3, 8-1,ACCTYPE_WRITE_SKP, regs);
+        PLO_OPERAND( op6alet,
+            ARCH_DEP(validate_operand) (op6addr, r3, 8-1,ACCTYPE_WRITE_SKP, regs) );
 
         /* Store 3th op at 4th op */
-        if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-        {
-            regs->AR(r3) = op4alet;
-            SET_AEA_AR(regs, r3);
-        }
-        ARCH_DEP(vstore8)(op3, op4addr, r3, regs);
+        PLO_OPERAND( op4alet, ARCH_DEP(vstore8)(op3, op4addr, r3, regs) );
 
         /* Store 5th op at 6th op */
-        if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-        {
-            regs->AR(r3) = op6alet;
-            SET_AEA_AR(regs, r3);
-        }
-        ARCH_DEP(vstore8)(op5, op6addr, r3, regs);
+        PLO_OPERAND( op6alet, ARCH_DEP(vstore8)(op5, op6addr, r3, regs) );
 
         /* Store 1st op at 2nd op */
         ARCH_DEP(vstore8)(regs->GR_G(r1+1), effective_addr2, b2, regs);
@@ -1100,6 +1106,11 @@ VADR op4addr,
     DW_CHECK(effective_addr4, regs);
 
     ARCH_DEP(vfetchc)(op1c, 16-1, effective_addr4 + 0, b4, regs);
+
+    /* Verify store access to 2nd operand, even if only fetched */
+    ARCH_DEP(validate_operand) (effective_addr2, b2, 16-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     ARCH_DEP(vfetchc)(op2, 16-1, effective_addr2, b2, regs);
 
     if(memcmp(op1c,op2,16) == 0)
@@ -1107,10 +1118,6 @@ VADR op4addr,
         ARCH_DEP(wfetchc)(op1r, 16-1, effective_addr4 + 16, b4, regs);
         ARCH_DEP(wfetchc)(op3, 16-1, effective_addr4 + 48, b4, regs);
         ARCH_DEP(wfetchc)(op5, 16-1, effective_addr4 + 80, b4, regs);
-
-        /* Verify access to 2nd operand */
-        ARCH_DEP(validate_operand) (effective_addr2, b2, 16-1,
-            ACCTYPE_WRITE_SKP, regs);
 
         /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -1120,8 +1127,6 @@ VADR op4addr,
                 ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
             op4alet = ARCH_DEP(wfetch4)(effective_addr4 + 68, b4, regs);
             op6alet = ARCH_DEP(wfetch4)(effective_addr4 + 100, b4, regs);
-            regs->AR(r3) = op6alet;
-            SET_AEA_AR(regs, r3);
         }
 
         /* Load address of operand 4 */
@@ -1135,23 +1140,14 @@ VADR op4addr,
         QW_CHECK(op6addr, regs);
 
         /* Verify access to 6th operand */
-        ARCH_DEP(validate_operand) (op6addr, r3, 16-1,ACCTYPE_WRITE_SKP, regs);
+        PLO_OPERAND( op6alet,
+            ARCH_DEP(validate_operand) (op6addr, r3, 16-1,ACCTYPE_WRITE_SKP, regs) );
 
         /* Store 3th op at 4th op */
-        if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-        {
-            regs->AR(r3) = op4alet;
-            SET_AEA_AR(regs, r3);
-        }
-        ARCH_DEP(vstorec)(op3, 16-1, op4addr, r3, regs);
+        PLO_OPERAND( op4alet, ARCH_DEP(vstorec)(op3, 16-1, op4addr, r3, regs) );
 
         /* Store 5th op at 6th op */
-        if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-        {
-            regs->AR(r3) = op6alet;
-            SET_AEA_AR(regs, r3);
-        }
-        ARCH_DEP(vstorec)(op5, 16-1, op6addr, r3, regs);
+        PLO_OPERAND( op6alet, ARCH_DEP(vstorec)(op5, 16-1, op6addr, r3, regs) );
 
         /* Store 1st op replacement at 2nd op */
         ARCH_DEP(vstorec)(op1r, 16-1, effective_addr2, b2, regs);
@@ -1186,6 +1182,10 @@ VADR op4addr,
     FW_CHECK(effective_addr2, regs);
     FW_CHECK(effective_addr4, regs);
 
+    /* Verify store access to 2nd operand, even if only fetched */
+    ARCH_DEP(validate_operand) (effective_addr2, b2, 4-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     op2 = ARCH_DEP(vfetch4)(effective_addr2, b2, regs);
     op3 = ARCH_DEP(wfetch4)(effective_addr4 + 60, b4, regs);
     op5 = ARCH_DEP(wfetch4)(effective_addr4 + 92, b4, regs);
@@ -1193,10 +1193,6 @@ VADR op4addr,
 
     if(regs->GR_L(r1) == op2)
     {
-        /* Verify access to 2nd operand */
-        ARCH_DEP(validate_operand) (effective_addr2, b2, 4-1,
-            ACCTYPE_WRITE_SKP, regs);
-
         /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
         if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
@@ -1206,8 +1202,6 @@ VADR op4addr,
             op4alet = ARCH_DEP(wfetch4)(effective_addr4 + 68, b4, regs);
             op6alet = ARCH_DEP(wfetch4)(effective_addr4 + 100, b4, regs);
             op8alet = ARCH_DEP(wfetch4)(effective_addr4 + 132, b4, regs);
-            regs->AR(r3) = op8alet;
-            SET_AEA_AR(regs, r3);
         }
 
         /* Load address of operand 4 */
@@ -1238,39 +1232,21 @@ VADR op4addr,
         FW_CHECK(op8addr, regs);
 
         /* Verify access to 8th operand */
-        ARCH_DEP(validate_operand) (op8addr, r3, 4-1,ACCTYPE_WRITE_SKP, regs);
+        PLO_OPERAND( op8alet,
+            ARCH_DEP(validate_operand) (op8addr, r3, 4-1,ACCTYPE_WRITE_SKP, regs) );
 
         /* Verify access to 6th operand */
-        if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-        {
-            regs->AR(r3) = op6alet;
-            SET_AEA_AR(regs, r3);
-        }
-        ARCH_DEP(validate_operand) (op6addr, r3, 4-1, ACCTYPE_WRITE_SKP, regs);
+        PLO_OPERAND( op6alet,
+            ARCH_DEP(validate_operand) (op6addr, r3, 4-1, ACCTYPE_WRITE_SKP, regs) );
 
         /* Store 3rd op at 4th op */
-        if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-        {
-            regs->AR(r3) = op4alet;
-            SET_AEA_AR(regs, r3);
-        }
-        ARCH_DEP(vstore4)(op3, op4addr, r3, regs);
+        PLO_OPERAND( op4alet, ARCH_DEP(vstore4)(op3, op4addr, r3, regs) );
 
         /* Store 5th op at 6th op */
-        if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-        {
-            regs->AR(r3) = op6alet;
-            SET_AEA_AR(regs, r3);
-        }
-        ARCH_DEP(vstore4)(op5, op6addr, r3, regs);
+        PLO_OPERAND( op6alet, ARCH_DEP(vstore4)(op5, op6addr, r3, regs) );
 
         /* Store 7th op at 8th op */
-        if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-        {
-            regs->AR(r3) = op8alet;
-            SET_AEA_AR(regs, r3);
-        }
-        ARCH_DEP(vstore4)(op7, op8addr, r3, regs);
+        PLO_OPERAND( op8alet, ARCH_DEP(vstore4)(op7, op8addr, r3, regs) );
 
         /* Store 1st op replacement at 2nd op */
         ARCH_DEP(vstore4)(regs->GR_L(r1+1), effective_addr2, b2, regs);
@@ -1308,6 +1284,11 @@ VADR op4addr,
     DW_CHECK(effective_addr4, regs);
 
     op1c = ARCH_DEP(wfetch8)(effective_addr4 + 8, b4, regs);
+
+    /* Verify store access to 2nd operand, even if only fetched */
+    ARCH_DEP(validate_operand) (effective_addr2, b2, 8-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     op2 = ARCH_DEP(vfetch8)(effective_addr2, b2, regs);
 
     if(op1c == op2)
@@ -1316,10 +1297,6 @@ VADR op4addr,
         op3 = ARCH_DEP(wfetch8)(effective_addr4 + 56, b4, regs);
         op5 = ARCH_DEP(wfetch8)(effective_addr4 + 88, b4, regs);
         op7 = ARCH_DEP(wfetch8)(effective_addr4 + 120, b4, regs);
-
-        /* Verify access to 2nd operand */
-        ARCH_DEP(validate_operand) (effective_addr2, b2, 8-1,
-            ACCTYPE_WRITE_SKP, regs);
 
         /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -1330,8 +1307,6 @@ VADR op4addr,
             op4alet = ARCH_DEP(wfetch4)(effective_addr4 + 68, b4, regs);
             op6alet = ARCH_DEP(wfetch4)(effective_addr4 + 100, b4, regs);
             op8alet = ARCH_DEP(wfetch4)(effective_addr4 + 132, b4, regs);
-            regs->AR(r3) = op8alet;
-            SET_AEA_AR(regs, r3);
         }
 
         /* Load address of operand 4 */
@@ -1362,39 +1337,21 @@ VADR op4addr,
         DW_CHECK(op8addr, regs);
 
         /* Verify access to 8th operand */
-        ARCH_DEP(validate_operand) (op8addr, r3, 8-1,ACCTYPE_WRITE_SKP, regs);
+        PLO_OPERAND( op8alet,
+            ARCH_DEP(validate_operand) (op8addr, r3, 8-1,ACCTYPE_WRITE_SKP, regs) );
 
         /* Verify access to 6th operand */
-        if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-        {
-            regs->AR(r3) = op6alet;
-            SET_AEA_AR(regs, r3);
-        }
-        ARCH_DEP(validate_operand) (op6addr, r3, 8-1,ACCTYPE_WRITE_SKP, regs);
+        PLO_OPERAND( op6alet,
+            ARCH_DEP(validate_operand) (op6addr, r3, 8-1,ACCTYPE_WRITE_SKP, regs) );
 
         /* Store 3th op at 4th op */
-        if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-        {
-            regs->AR(r3) = op4alet;
-            SET_AEA_AR(regs, r3);
-        }
-        ARCH_DEP(vstore8)(op3, op4addr, r3, regs);
+        PLO_OPERAND( op4alet, ARCH_DEP(vstore8)(op3, op4addr, r3, regs) );
 
         /* Store 5th op at 6th op */
-        if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-        {
-            regs->AR(r3) = op6alet;
-            SET_AEA_AR(regs, r3);
-        }
-        ARCH_DEP(vstore8)(op5, op6addr, r3, regs);
+        PLO_OPERAND( op6alet, ARCH_DEP(vstore8)(op5, op6addr, r3, regs) );
 
         /* Store 7th op at 8th op */
-        if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-        {
-            regs->AR(r3) = op8alet;
-            SET_AEA_AR(regs, r3);
-        }
-        ARCH_DEP(vstore8)(op7, op8addr, r3, regs);
+        PLO_OPERAND( op8alet, ARCH_DEP(vstore8)(op7, op8addr, r3, regs) );
 
         /* Store 1st op replacement value at 2nd op */
         ARCH_DEP(vstore8)(op1r, effective_addr2, b2, regs);
@@ -1429,6 +1386,10 @@ VADR op4addr,
     DW_CHECK(effective_addr2, regs);
     DW_CHECK(effective_addr4, regs);
 
+    /* Verify store access to 2nd operand, even if only fetched */
+    ARCH_DEP(validate_operand) (effective_addr2, b2, 8-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     op2 = ARCH_DEP(vfetch8)(effective_addr2, b2, regs);
 
     if(regs->GR_G(r1) == op2)
@@ -1436,10 +1397,6 @@ VADR op4addr,
         op3 = ARCH_DEP(wfetch8)(effective_addr4 + 56, b4, regs);
         op5 = ARCH_DEP(wfetch8)(effective_addr4 + 88, b4, regs);
         op7 = ARCH_DEP(wfetch8)(effective_addr4 + 120, b4, regs);
-
-        /* Verify access to 2nd operand */
-        ARCH_DEP(validate_operand) (effective_addr2, b2, 8-1,
-            ACCTYPE_WRITE_SKP, regs);
 
         /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -1450,8 +1407,6 @@ VADR op4addr,
             op4alet = ARCH_DEP(wfetch4)(effective_addr4 + 68, b4, regs);
             op6alet = ARCH_DEP(wfetch4)(effective_addr4 + 100, b4, regs);
             op8alet = ARCH_DEP(wfetch4)(effective_addr4 + 132, b4, regs);
-            regs->AR(r3) = op8alet;
-            SET_AEA_AR(regs, r3);
         }
 
         /* Load address of operand 4 */
@@ -1470,39 +1425,21 @@ VADR op4addr,
         DW_CHECK(op8addr, regs);
 
         /* Verify access to 8th operand */
-        ARCH_DEP(validate_operand) (op8addr, r3, 8-1,ACCTYPE_WRITE_SKP, regs);
+        PLO_OPERAND( op8alet,
+            ARCH_DEP(validate_operand) (op8addr, r3, 8-1,ACCTYPE_WRITE_SKP, regs) );
 
         /* Verify access to 6th operand */
-        if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-        {
-            regs->AR(r3) = op6alet;
-            SET_AEA_AR(regs, r3);
-        }
-        ARCH_DEP(validate_operand) (op6addr, r3, 8-1,ACCTYPE_WRITE_SKP, regs);
+        PLO_OPERAND( op6alet,
+            ARCH_DEP(validate_operand) (op6addr, r3, 8-1,ACCTYPE_WRITE_SKP, regs) );
 
         /* Store 3rd op at 4th op */
-        if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-        {
-            regs->AR(r3) = op4alet;
-            SET_AEA_AR(regs, r3);
-        }
-        ARCH_DEP(vstore8)(op3, op4addr, r3, regs);
+        PLO_OPERAND( op4alet, ARCH_DEP(vstore8)(op3, op4addr, r3, regs) );
 
         /* Store 5th op at 6th op */
-        if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-        {
-            regs->AR(r3) = op6alet;
-            SET_AEA_AR(regs, r3);
-        }
-        ARCH_DEP(vstore8)(op5, op6addr, r3, regs);
+        PLO_OPERAND( op6alet, ARCH_DEP(vstore8)(op5, op6addr, r3, regs) );
 
         /* Store 7th op at 8th op */
-        if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-        {
-            regs->AR(r3) = op8alet;
-            SET_AEA_AR(regs, r3);
-        }
-        ARCH_DEP(vstore8)(op7, op8addr, r3, regs);
+        PLO_OPERAND( op8alet, ARCH_DEP(vstore8)(op7, op8addr, r3, regs) );
 
         /* Store 1st op replacement at 2nd op */
         ARCH_DEP(vstore8)(regs->GR_G(r1+1), effective_addr2, b2, regs);
@@ -1542,6 +1479,11 @@ VADR op4addr,
     DW_CHECK(effective_addr4, regs);
 
     ARCH_DEP(vfetchc)(op1c, 16-1, effective_addr4 + 0, b4, regs);
+
+    /* Verify store access to 2nd operand, even if only fetched */
+    ARCH_DEP(validate_operand) (effective_addr2, b2, 16-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     ARCH_DEP(vfetchc)(op2, 16-1, effective_addr2, b2, regs);
 
     if(memcmp(op1c,op2,16) == 0)
@@ -1550,10 +1492,6 @@ VADR op4addr,
         ARCH_DEP(wfetchc)(op3, 16-1, effective_addr4 + 48, b4, regs);
         ARCH_DEP(wfetchc)(op5, 16-1, effective_addr4 + 80, b4, regs);
         ARCH_DEP(wfetchc)(op7, 16-1, effective_addr4 + 112, b4, regs);
-
-        /* Verify access to 2nd operand */
-        ARCH_DEP(validate_operand) (effective_addr2, b2, 16-1,
-            ACCTYPE_WRITE_SKP, regs);
 
         /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -1564,8 +1502,6 @@ VADR op4addr,
             op4alet = ARCH_DEP(wfetch4)(effective_addr4 + 68, b4, regs);
             op6alet = ARCH_DEP(wfetch4)(effective_addr4 + 100, b4, regs);
             op8alet = ARCH_DEP(wfetch4)(effective_addr4 + 132, b4, regs);
-            regs->AR(r3) = op8alet;
-            SET_AEA_AR(regs, r3);
         }
 
         /* Load address of operand 4 */
@@ -1584,39 +1520,21 @@ VADR op4addr,
         QW_CHECK(op8addr, regs);
 
         /* Verify access to 8th operand */
-        ARCH_DEP(validate_operand) (op8addr, r3, 16-1,ACCTYPE_WRITE_SKP, regs);
+        PLO_OPERAND( op8alet,
+            ARCH_DEP(validate_operand) (op8addr, r3, 16-1,ACCTYPE_WRITE_SKP, regs) );
 
         /* Verify access to 6th operand */
-        if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-        {
-            regs->AR(r3) = op6alet;
-            SET_AEA_AR(regs, r3);
-        }
-        ARCH_DEP(validate_operand) (op6addr, r3, 16-1, ACCTYPE_WRITE_SKP, regs);
+        PLO_OPERAND( op6alet,
+            ARCH_DEP(validate_operand) (op6addr, r3, 16-1, ACCTYPE_WRITE_SKP, regs) );
 
         /* Store 3th op at 4th op */
-        if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-        {
-            regs->AR(r3) = op4alet;
-            SET_AEA_AR(regs, r3);
-        }
-        ARCH_DEP(vstorec)(op3, 16-1, op4addr, r3, regs);
+        PLO_OPERAND( op4alet, ARCH_DEP(vstorec)(op3, 16-1, op4addr, r3, regs) );
 
         /* Store 5th op at 6th op */
-        if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-        {
-            regs->AR(r3) = op6alet;
-            SET_AEA_AR(regs, r3);
-        }
-        ARCH_DEP(vstorec)(op5, 16-1, op6addr, r3, regs);
+        PLO_OPERAND( op6alet, ARCH_DEP(vstorec)(op5, 16-1, op6addr, r3, regs) );
 
         /* Store 7th op at 8th op */
-        if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-        {
-            regs->AR(r3) = op8alet;
-            SET_AEA_AR(regs, r3);
-        }
-        ARCH_DEP(vstorec)(op7, 16-1, op8addr, r3, regs);
+        PLO_OPERAND( op8alet, ARCH_DEP(vstorec)(op7, 16-1, op8addr, r3, regs) );
 
         /* Store 1st op replacement value at 2nd op */
         ARCH_DEP(vstorec)(op1r, 16-1, effective_addr2, b2, regs);
@@ -1669,8 +1587,6 @@ VADR op4addr;
             if(r3 == 0)
                 ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
             op4alet = ARCH_DEP(wfetch4)(effective_addr4 + 68, b4, regs);
-            regs->AR(r3) = op4alet;
-            SET_AEA_AR(regs, r3);
         }
 
         /* Load address of operand 4 */
@@ -1679,7 +1595,7 @@ VADR op4addr;
         OW_CHECK(op4addr, regs);
 
         /* Load operand 4, using ar3 when in ar mode */
-        ARCH_DEP(vfetchc) ( op4, 32-1, op4addr, r3, regs );
+        PLO_OPERAND( op4alet, ARCH_DEP(vfetchc) ( op4, 32-1, op4addr, r3, regs ) );
 
         /* replace the 3rd operand with the 4th operand */
         ARCH_DEP(wstorec) ( op4, 32-1, effective_addr4 + 32, b4, regs );
@@ -1714,6 +1630,10 @@ BYTE op1c[32],
     /* Load first op compare value */
     ARCH_DEP(vfetchc) ( op1c, 32-1, effective_addr4 + 0, b4, regs );
 
+    /* Verify store access to 2nd operand, even if only fetched */
+    ARCH_DEP(validate_operand) (effective_addr2, b2, 32-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     /* Load 2nd operand */
     ARCH_DEP(vfetchc) ( op2, 32-1, effective_addr2, b2, regs );
 
@@ -1722,10 +1642,7 @@ BYTE op1c[32],
         /* Load 1st op replacement value */
         ARCH_DEP(wfetchc) ( op1r, 32-1, effective_addr4 + 32, b4, regs );
 
-        /* Verify access to 2nd operand       */
         /* Store 1st op replacement at 2nd op */
-        ARCH_DEP(validate_operand) (effective_addr2, b2, 32-1,
-                ACCTYPE_WRITE_SKP, regs);
         ARCH_DEP(vstorec) ( op1r, 32-1, effective_addr2, b2, regs );
 
         return 0;
@@ -1762,6 +1679,10 @@ VADR op4addr;
     /* load 1st op compare value from the pl */
     ARCH_DEP(vfetchc) ( op1c, 32-1, effective_addr4 + 0, b4, regs );
 
+    /* Verify store access to 2nd operand, even if only fetched */
+    ARCH_DEP(validate_operand) (effective_addr2, b2, 32-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     /* load 2nd operand */
     ARCH_DEP(vfetchc) ( op2, 32-1, effective_addr2, b2, regs );
 
@@ -1784,8 +1705,6 @@ VADR op4addr;
             if(r3 == 0)
                 ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
             op4alet = ARCH_DEP(wfetch4)(effective_addr4 + 68, b4, regs);
-            regs->AR(r3) = op4alet;
-            SET_AEA_AR(regs, r3);
         }
 
         /* Load address of operand 4 */
@@ -1794,7 +1713,9 @@ VADR op4addr;
         OW_CHECK(op4addr, regs);
 
         /* Load operand 4, using ar3 when in ar mode */
-        ARCH_DEP(vfetchc) ( op4, 32-1, op4addr, r3, regs );
+        PLO_OPERAND( op4alet,
+            ARCH_DEP(validate_operand) (op4addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs) );
+        PLO_OPERAND( op4alet, ARCH_DEP(vfetchc) ( op4, 32-1, op4addr, r3, regs ) );
 
         if(memcmp(op3c,op4,32) != 0)
         {
@@ -1808,15 +1729,10 @@ VADR op4addr;
             ARCH_DEP(wfetchc) ( op1r, 32-1, effective_addr4 +  32, b4, regs );
             ARCH_DEP(wfetchc) ( op3r, 32-1, effective_addr4 + 112, b4, regs );
 
-            /* Verify access to 4th operand       */
             /* Store 3rd op replacement at 4th op */
-            ARCH_DEP(validate_operand) (op4addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs);
-            ARCH_DEP(vstorec) ( op3r, 32-1, op4addr, r3, regs);
+            PLO_OPERAND( op4alet, ARCH_DEP(vstorec) ( op3r, 32-1, op4addr, r3, regs) );
 
-            /* Verify access to 2nd operand       */
             /* Store 1st op replacement at 2nd op */
-            ARCH_DEP(validate_operand) (effective_addr2, b2, 32-1,
-                ACCTYPE_WRITE_SKP, regs);
             ARCH_DEP(vstorec) ( op1r, 32-1, effective_addr2, b2, regs);
 
             return 0;
@@ -1845,6 +1761,10 @@ VADR op4addr;
     /* load 1st op compare value from the pl */
     ARCH_DEP(vfetchc) ( op1c, 32-1, effective_addr4 + 0, b4, regs );
 
+    /* Verify store access to 2nd operand, even if only fetched */
+    ARCH_DEP(validate_operand) (effective_addr2, b2, 32-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     /* load 2nd operand */
     ARCH_DEP(vfetchc) ( op2, 32-1, effective_addr2, b2, regs );
 
@@ -1867,8 +1787,6 @@ VADR op4addr;
             if(r3 == 0)
                 ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
             op4alet = ARCH_DEP(wfetch4)(effective_addr4 + 68, b4, regs);
-            regs->AR(r3) = op4alet;
-            SET_AEA_AR(regs, r3);
         }
 
         /* Load address of operand 4 */
@@ -1876,15 +1794,12 @@ VADR op4addr;
         op4addr &= ADDRESS_MAXWRAP(regs);
         OW_CHECK(op4addr, regs);
 
-        /* Verify access to 4th operand       */
         /* Store 3rd op replacement at 4th op */
-        ARCH_DEP(validate_operand) (op4addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs);
-        ARCH_DEP(vstorec) ( op3, 32-1, op4addr, r3, regs);
+        PLO_OPERAND( op4alet,
+            ARCH_DEP(validate_operand) (op4addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs) );
+        PLO_OPERAND( op4alet, ARCH_DEP(vstorec) ( op3, 32-1, op4addr, r3, regs) );
 
-        /* Verify access to 2nd operand       */
         /* Store 1st op replacement at 2nd op */
-        ARCH_DEP(validate_operand) (effective_addr2, b2, 32-1,
-            ACCTYPE_WRITE_SKP, regs);
         ARCH_DEP(vstorec) ( op1r, 32-1, effective_addr2, b2, regs);
 
         return 0;
@@ -1914,6 +1829,11 @@ VADR op4addr,
     DW_CHECK(effective_addr4, regs);
 
     ARCH_DEP(vfetchc)(op1c, 32-1, effective_addr4 + 0, b4, regs);
+
+    /* Verify store access to 2nd operand, even if only fetched */
+    ARCH_DEP(validate_operand) (effective_addr2, b2, 32-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     ARCH_DEP(vfetchc)(op2, 32-1, effective_addr2, b2, regs);
 
     if(memcmp(op1c,op2,32) == 0)
@@ -1929,8 +1849,6 @@ VADR op4addr,
             if(r3 == 0)
                 ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
             op4alet = ARCH_DEP(wfetch4)(effective_addr4 + 68, b4, regs);
-            regs->AR(r3) = op4alet;
-            SET_AEA_AR(regs, r3);
         }
 
         /* Load address of operand 4 */
@@ -1939,9 +1857,8 @@ VADR op4addr,
         OW_CHECK(op4addr, regs);
 
         /* Verify access to 4th operand */
-        /* Store 3th op at 4th op       */
-        ARCH_DEP(validate_operand) (op4addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs);
-        ARCH_DEP(vstorec)(op3, 32-1, op4addr, r3, regs);
+        PLO_OPERAND( op4alet,
+            ARCH_DEP(validate_operand) (op4addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs) );
 
         /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -1950,8 +1867,6 @@ VADR op4addr,
             if(r3 == 0)
                 ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
             op6alet = ARCH_DEP(wfetch4)(effective_addr4 + 100, b4, regs);
-            regs->AR(r3) = op6alet;
-            SET_AEA_AR(regs, r3);
         }
 
         /* Load address of operand 6 */
@@ -1960,14 +1875,12 @@ VADR op4addr,
         OW_CHECK(op6addr, regs);
 
         /* Verify access to 6th operand */
-        /* Store 5th op at 6th op       */
-        ARCH_DEP(validate_operand) (op6addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs);
-        ARCH_DEP(vstorec)(op5, 32-1, op6addr, r3, regs);
+        PLO_OPERAND( op6alet,
+            ARCH_DEP(validate_operand) (op6addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs) );
 
-        /* Verify access to 2nd operand       */
-        /* Store 1st op replacement at 2nd op */
-        ARCH_DEP(validate_operand) (effective_addr2, b2, 32-1,
-            ACCTYPE_WRITE_SKP, regs);
+        /* All operands verified, store them, 2nd operand last */
+        PLO_OPERAND( op4alet, ARCH_DEP(vstorec)(op3, 32-1, op4addr, r3, regs) );
+        PLO_OPERAND( op6alet, ARCH_DEP(vstorec)(op5, 32-1, op6addr, r3, regs) );
         ARCH_DEP(vstorec)(op1r, 32-1, effective_addr2, b2, regs);
 
         return 0;
@@ -2005,6 +1918,11 @@ VADR op4addr,
     DW_CHECK(effective_addr4, regs);
 
     ARCH_DEP(vfetchc)(op1c, 32-1, effective_addr4 + 0, b4, regs);
+
+    /* Verify store access to 2nd operand, even if only fetched */
+    ARCH_DEP(validate_operand) (effective_addr2, b2, 32-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     ARCH_DEP(vfetchc)(op2, 32-1, effective_addr2, b2, regs);
 
     if(memcmp(op1c,op2,32) == 0)
@@ -2021,8 +1939,6 @@ VADR op4addr,
             if(r3 == 0)
                 ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
             op4alet = ARCH_DEP(wfetch4)(effective_addr4 + 68, b4, regs);
-            regs->AR(r3) = op4alet;
-            SET_AEA_AR(regs, r3);
         }
 
         /* Load address of operand 4 */
@@ -2031,9 +1947,8 @@ VADR op4addr,
         OW_CHECK(op4addr, regs);
 
         /* Verify access to 4th operand */
-        /* Store 3th op at 4th op       */
-        ARCH_DEP(validate_operand) (op4addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs);
-        ARCH_DEP(vstorec)(op3, 32-1, op4addr, r3, regs);
+        PLO_OPERAND( op4alet,
+            ARCH_DEP(validate_operand) (op4addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs) );
 
         /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -2042,8 +1957,6 @@ VADR op4addr,
             if(r3 == 0)
                 ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
             op6alet = ARCH_DEP(wfetch4)(effective_addr4 + 100, b4, regs);
-            regs->AR(r3) = op6alet;
-            SET_AEA_AR(regs, r3);
         }
 
         /* Load address of operand 6 */
@@ -2052,9 +1965,8 @@ VADR op4addr,
         OW_CHECK(op6addr, regs);
 
         /* Verify access to 6th operand */
-        /* Store 5th op at 6th op       */
-        ARCH_DEP(validate_operand) (op6addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs);
-        ARCH_DEP(vstorec)(op5, 32-1, op6addr, r3, regs);
+        PLO_OPERAND( op6alet,
+            ARCH_DEP(validate_operand) (op6addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs) );
 
         /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -2063,8 +1975,6 @@ VADR op4addr,
             if(r3 == 0)
                 ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
             op8alet = ARCH_DEP(wfetch4)(effective_addr4 + 132, b4, regs);
-            regs->AR(r3) = op8alet;
-            SET_AEA_AR(regs, r3);
         }
 
         /* Load address of operand 8 */
@@ -2073,14 +1983,13 @@ VADR op4addr,
         OW_CHECK(op8addr, regs);
 
         /* Verify access to 8th operand */
-        /* Store 7th op at 8th op       */
-        ARCH_DEP(validate_operand) (op8addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs);
-        ARCH_DEP(vstorec)(op7, 32-1, op8addr, r3, regs);
+        PLO_OPERAND( op8alet,
+            ARCH_DEP(validate_operand) (op8addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs) );
 
-        /* Verify access to 2nd operand */
-        /* Store 1st op replacement value at 2nd op */
-        ARCH_DEP(validate_operand) (effective_addr2, b2, 32-1,
-            ACCTYPE_WRITE_SKP, regs);
+        /* All operands verified, store them, 2nd operand last */
+        PLO_OPERAND( op4alet, ARCH_DEP(vstorec)(op3, 32-1, op4addr, r3, regs) );
+        PLO_OPERAND( op6alet, ARCH_DEP(vstorec)(op5, 32-1, op6addr, r3, regs) );
+        PLO_OPERAND( op8alet, ARCH_DEP(vstorec)(op7, 32-1, op8addr, r3, regs) );
         ARCH_DEP(vstorec)(op1r, 32-1, effective_addr2, b2, regs);
 
         return 0;
@@ -2123,6 +2032,10 @@ char ur[4] = {0X00, 0X01, 0X02, 0X03};
 
     DW_CHECK(effective_addr4, regs);
 
+    /* Verify store access to the parameter list */
+    ARCH_DEP(validate_operand) (effective_addr4 + 48, b4, 40-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
     if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
@@ -2130,8 +2043,6 @@ char ur[4] = {0X00, 0X01, 0X02, 0X03};
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op1alet = ARCH_DEP(wfetch4)(effective_addr4 + 32, b4, regs);
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 1 */
@@ -2139,7 +2050,9 @@ char ur[4] = {0X00, 0X01, 0X02, 0X03};
     op1addr &= ADDRESS_MAXWRAP(regs);
     FW_CHECK(op1addr, regs);
 
-    ARCH_DEP(vfetchc)(op1, 4-1, op1addr, r3, regs);
+    PLO_OPERAND( op1alet,
+        ARCH_DEP(validate_operand) (op1addr, r3, 4-1, ACCTYPE_WRITE_SKP, regs) );
+    PLO_OPERAND( op1alet, ARCH_DEP(vfetchc)(op1, 4-1, op1addr, r3, regs) );
     ARCH_DEP(vfetchc)(op1c, 4-1, effective_addr4 + 64, b4, regs);
 
     if(memcmp(op1c,op1,4) != 0)
@@ -2160,8 +2073,6 @@ char ur[4] = {0X00, 0X01, 0X02, 0X03};
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op2alet = ARCH_DEP(wfetch4)(effective_addr4 + 36, b4, regs);
-        regs->AR(r3) = op2alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 2 */
@@ -2169,7 +2080,9 @@ char ur[4] = {0X00, 0X01, 0X02, 0X03};
     op2addr &= ADDRESS_MAXWRAP(regs);
     FW_CHECK(op2addr, regs);
 
-    ARCH_DEP(vfetchc)(op2, 4-1, op2addr, r3, regs);
+    PLO_OPERAND( op2alet,
+        ARCH_DEP(validate_operand) (op2addr, r3, 4-1, ACCTYPE_WRITE_SKP, regs) );
+    PLO_OPERAND( op2alet, ARCH_DEP(vfetchc)(op2, 4-1, op2addr, r3, regs) );
     ARCH_DEP(vfetchc)(op2c, 4-1, effective_addr4 + 72, b4, regs);
 
     if(memcmp(op2c,op2,4) != 0)
@@ -2190,8 +2103,6 @@ char ur[4] = {0X00, 0X01, 0X02, 0X03};
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op3alet = ARCH_DEP(wfetch4)(effective_addr4 + 40, b4, regs);
-        regs->AR(r3) = op3alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 3 */
@@ -2199,7 +2110,9 @@ char ur[4] = {0X00, 0X01, 0X02, 0X03};
     op3addr &= ADDRESS_MAXWRAP(regs);
     FW_CHECK(op3addr, regs);
 
-    ARCH_DEP(vfetchc)(op3, 4-1, op3addr, r3, regs);
+    PLO_OPERAND( op3alet,
+        ARCH_DEP(validate_operand) (op3addr, r3, 4-1, ACCTYPE_WRITE_SKP, regs) );
+    PLO_OPERAND( op3alet, ARCH_DEP(vfetchc)(op3, 4-1, op3addr, r3, regs) );
     ARCH_DEP(vfetchc)(op3c, 4-1, effective_addr4 + 80, b4, regs);
 
     if(memcmp(op3c,op3,4) != 0)
@@ -2213,38 +2126,15 @@ char ur[4] = {0X00, 0X01, 0X02, 0X03};
         return 2;
     }
 
-    /* Verify access to 2nd operand                               */
-    /* 2nd-operand replacement value is stored at 2nd operand     */
-    if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-    {
-        regs->AR(r3) = op2alet;
-        SET_AEA_AR(regs, r3);
-    }
-    ARCH_DEP(validate_operand) (op2addr, r3, 4-1, ACCTYPE_WRITE_SKP, regs);
+    /* Fetch all the replacement values before the first store */
     ARCH_DEP(vfetchc) ( op2r, 4-1, effective_addr4 + 96, b4, regs );
-    ARCH_DEP(wstorec) ( op2r, 4-1, op2addr, r3, regs );
-
-    /* Verify access to 3rd operand                               */
-    /* 3rd-operand replacement value is stored at 3rd operand     */
-    if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-    {
-        regs->AR(r3) = op3alet;
-        SET_AEA_AR(regs, r3);
-    }
-    ARCH_DEP(validate_operand) (op3addr, r3, 4-1, ACCTYPE_WRITE_SKP, regs);
     ARCH_DEP(vfetchc) ( op3r, 4-1, effective_addr4 + 104, b4, regs );
-    ARCH_DEP(wstorec) ( op3r, 4-1, op3addr, r3, regs );
-
-    /* Verify access to 1st operand                               */
-    /* 1st-operand replacement value is stored at 1st operand     */
-    if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-    {
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
-    }
-    ARCH_DEP(validate_operand) (op1addr, r3, 4-1, ACCTYPE_WRITE_SKP, regs);
     ARCH_DEP(vfetchc) ( op1r, 4-1, effective_addr4 + 88, b4, regs );
-    ARCH_DEP(wstorec) ( op1r, 4-1, op1addr, r3, regs );
+
+    /* Replacement values are stored, 1st operand last */
+    PLO_OPERAND( op2alet, ARCH_DEP(wstorec) ( op2r, 4-1, op2addr, r3, regs ) );
+    PLO_OPERAND( op3alet, ARCH_DEP(wstorec) ( op3r, 4-1, op3addr, r3, regs ) );
+    PLO_OPERAND( op1alet, ARCH_DEP(wstorec) ( op1r, 4-1, op1addr, r3, regs ) );
 
     return 0;
 }
@@ -2279,6 +2169,10 @@ char ur[4] = {0X00, 0X01, 0X02, 0X03};
 
     DW_CHECK(effective_addr4, regs);
 
+    /* Verify store access to the parameter list */
+    ARCH_DEP(validate_operand) (effective_addr4 + 48, b4, 40-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
     if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
@@ -2286,8 +2180,6 @@ char ur[4] = {0X00, 0X01, 0X02, 0X03};
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op1alet = ARCH_DEP(wfetch4)(effective_addr4 + 32, b4, regs);
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 1 */
@@ -2295,7 +2187,9 @@ char ur[4] = {0X00, 0X01, 0X02, 0X03};
     op1addr &= ADDRESS_MAXWRAP(regs);
     DW_CHECK(op1addr, regs);
 
-    ARCH_DEP(vfetchc)(op1, 8-1, op1addr, r3, regs);
+    PLO_OPERAND( op1alet,
+        ARCH_DEP(validate_operand) (op1addr, r3, 8-1, ACCTYPE_WRITE_SKP, regs) );
+    PLO_OPERAND( op1alet, ARCH_DEP(vfetchc)(op1, 8-1, op1addr, r3, regs) );
     ARCH_DEP(vfetchc)(op1c, 8-1, effective_addr4 + 64, b4, regs);
 
     if(memcmp(op1c,op1,8) != 0)
@@ -2316,8 +2210,6 @@ char ur[4] = {0X00, 0X01, 0X02, 0X03};
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op2alet = ARCH_DEP(wfetch4)(effective_addr4 + 36, b4, regs);
-        regs->AR(r3) = op2alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 2 */
@@ -2325,7 +2217,9 @@ char ur[4] = {0X00, 0X01, 0X02, 0X03};
     op2addr &= ADDRESS_MAXWRAP(regs);
     DW_CHECK(op2addr, regs);
 
-    ARCH_DEP(vfetchc)(op2, 8-1, op2addr, r3, regs);
+    PLO_OPERAND( op2alet,
+        ARCH_DEP(validate_operand) (op2addr, r3, 8-1, ACCTYPE_WRITE_SKP, regs) );
+    PLO_OPERAND( op2alet, ARCH_DEP(vfetchc)(op2, 8-1, op2addr, r3, regs) );
     ARCH_DEP(vfetchc)(op2c, 8-1, effective_addr4 + 72, b4, regs);
 
     if(memcmp(op2c,op2,8) != 0)
@@ -2346,8 +2240,6 @@ char ur[4] = {0X00, 0X01, 0X02, 0X03};
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op3alet = ARCH_DEP(wfetch4)(effective_addr4 + 40, b4, regs);
-        regs->AR(r3) = op3alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 3 */
@@ -2355,7 +2247,9 @@ char ur[4] = {0X00, 0X01, 0X02, 0X03};
     op3addr &= ADDRESS_MAXWRAP(regs);
     DW_CHECK(op3addr, regs);
 
-    ARCH_DEP(vfetchc)(op3, 8-1, op3addr, r3, regs);
+    PLO_OPERAND( op3alet,
+        ARCH_DEP(validate_operand) (op3addr, r3, 8-1, ACCTYPE_WRITE_SKP, regs) );
+    PLO_OPERAND( op3alet, ARCH_DEP(vfetchc)(op3, 8-1, op3addr, r3, regs) );
     ARCH_DEP(vfetchc)(op3c, 8-1, effective_addr4 + 80, b4, regs);
 
     if(memcmp(op3c,op3,8) != 0)
@@ -2369,38 +2263,15 @@ char ur[4] = {0X00, 0X01, 0X02, 0X03};
         return 2;
     }
 
-    /* Verify access to 2nd operand                               */
-    /* 2nd-operand replacement value is stored at 2nd operand     */
-    if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-    {
-        regs->AR(r3) = op2alet;
-        SET_AEA_AR(regs, r3);
-    }
-    ARCH_DEP(validate_operand) (op2addr, r3, 8-1, ACCTYPE_WRITE_SKP, regs);
+    /* Fetch all the replacement values before the first store */
     ARCH_DEP(vfetchc) ( op2r, 8-1, effective_addr4 + 96, b4, regs );
-    ARCH_DEP(wstorec) ( op2r, 8-1, op2addr, r3, regs );
-
-    /* Verify access to 3rd operand                               */
-    /* 3rd-operand replacement value is stored at 3rd operand     */
-    if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-    {
-        regs->AR(r3) = op3alet;
-        SET_AEA_AR(regs, r3);
-    }
-    ARCH_DEP(validate_operand) (op3addr, r3, 8-1, ACCTYPE_WRITE_SKP, regs);
     ARCH_DEP(vfetchc) ( op3r, 8-1, effective_addr4 + 104, b4, regs );
-    ARCH_DEP(wstorec) ( op3r, 8-1, op3addr, r3, regs );
-
-    /* Verify access to 1st operand                               */
-    /* 1st-operand replacement value is stored at 1st operand     */
-    if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-    {
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
-    }
-    ARCH_DEP(validate_operand) (op1addr, r3, 8-1, ACCTYPE_WRITE_SKP, regs);
     ARCH_DEP(vfetchc) ( op1r, 8-1, effective_addr4 + 88, b4, regs );
-    ARCH_DEP(wstorec) ( op1r, 8-1, op1addr, r3, regs );
+
+    /* Replacement values are stored, 1st operand last */
+    PLO_OPERAND( op2alet, ARCH_DEP(wstorec) ( op2r, 8-1, op2addr, r3, regs ) );
+    PLO_OPERAND( op3alet, ARCH_DEP(wstorec) ( op3r, 8-1, op3addr, r3, regs ) );
+    PLO_OPERAND( op1alet, ARCH_DEP(wstorec) ( op1r, 8-1, op1addr, r3, regs ) );
 
     return 0;
 }
@@ -2435,6 +2306,10 @@ char ur[4] = {0X00, 0X01, 0X02, 0X03};
 
     DW_CHECK(effective_addr4, regs);
 
+    /* Verify store access to the parameter list */
+    ARCH_DEP(validate_operand) (effective_addr4 + 48, b4, 64-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
     if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
@@ -2442,8 +2317,6 @@ char ur[4] = {0X00, 0X01, 0X02, 0X03};
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op1alet = ARCH_DEP(wfetch4)(effective_addr4 + 32, b4, regs);
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 1 */
@@ -2451,7 +2324,9 @@ char ur[4] = {0X00, 0X01, 0X02, 0X03};
     op1addr &= ADDRESS_MAXWRAP(regs);
     QW_CHECK(op1addr, regs);
 
-    ARCH_DEP(vfetchc)(op1, 16-1, op1addr, r3, regs);
+    PLO_OPERAND( op1alet,
+        ARCH_DEP(validate_operand) (op1addr, r3, 16-1, ACCTYPE_WRITE_SKP, regs) );
+    PLO_OPERAND( op1alet, ARCH_DEP(vfetchc)(op1, 16-1, op1addr, r3, regs) );
     ARCH_DEP(vfetchc)(op1c, 16-1, effective_addr4 + 64, b4, regs);
 
     if(memcmp(op1c,op1,16) != 0)
@@ -2472,8 +2347,6 @@ char ur[4] = {0X00, 0X01, 0X02, 0X03};
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op2alet = ARCH_DEP(wfetch4)(effective_addr4 + 36, b4, regs);
-        regs->AR(r3) = op2alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 2 */
@@ -2481,7 +2354,9 @@ char ur[4] = {0X00, 0X01, 0X02, 0X03};
     op2addr &= ADDRESS_MAXWRAP(regs);
     QW_CHECK(op2addr, regs);
 
-    ARCH_DEP(vfetchc)(op2, 16-1, op2addr, r3, regs);
+    PLO_OPERAND( op2alet,
+        ARCH_DEP(validate_operand) (op2addr, r3, 16-1, ACCTYPE_WRITE_SKP, regs) );
+    PLO_OPERAND( op2alet, ARCH_DEP(vfetchc)(op2, 16-1, op2addr, r3, regs) );
     ARCH_DEP(vfetchc)(op2c, 16-1, effective_addr4 + 80, b4, regs);
 
     if(memcmp(op2c,op2,16) != 0)
@@ -2502,8 +2377,6 @@ char ur[4] = {0X00, 0X01, 0X02, 0X03};
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op3alet = ARCH_DEP(wfetch4)(effective_addr4 + 40, b4, regs);
-        regs->AR(r3) = op3alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 3 */
@@ -2511,7 +2384,9 @@ char ur[4] = {0X00, 0X01, 0X02, 0X03};
     op3addr &= ADDRESS_MAXWRAP(regs);
     QW_CHECK(op3addr, regs);
 
-    ARCH_DEP(vfetchc)(op3, 16-1, op3addr, r3, regs);
+    PLO_OPERAND( op3alet,
+        ARCH_DEP(validate_operand) (op3addr, r3, 16-1, ACCTYPE_WRITE_SKP, regs) );
+    PLO_OPERAND( op3alet, ARCH_DEP(vfetchc)(op3, 16-1, op3addr, r3, regs) );
     ARCH_DEP(vfetchc)(op3c, 16-1, effective_addr4 + 96, b4, regs);
 
     if(memcmp(op3c,op3,16) != 0)
@@ -2525,38 +2400,15 @@ char ur[4] = {0X00, 0X01, 0X02, 0X03};
         return 2;
     }
 
-    /* Verify access to 2nd operand                               */
-    /* 2nd-operand replacement value is stored at 2nd operand     */
-    if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-    {
-        regs->AR(r3) = op2alet;
-        SET_AEA_AR(regs, r3);
-    }
-    ARCH_DEP(validate_operand) (op2addr, r3, 16-1, ACCTYPE_WRITE_SKP, regs);
+    /* Fetch all the replacement values before the first store */
     ARCH_DEP(vfetchc) ( op2r, 16-1, effective_addr4 + 128, b4, regs );
-    ARCH_DEP(wstorec) ( op2r, 16-1, op2addr, r3, regs );
-
-    /* Verify access to 3rd operand                               */
-    /* 3rd-operand replacement value is stored at 3rd operand     */
-    if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-    {
-        regs->AR(r3) = op3alet;
-        SET_AEA_AR(regs, r3);
-    }
-    ARCH_DEP(validate_operand) (op3addr, r3, 16-1, ACCTYPE_WRITE_SKP, regs);
     ARCH_DEP(vfetchc) ( op3r, 16-1, effective_addr4 + 144, b4, regs );
-    ARCH_DEP(wstorec) ( op3r, 16-1, op3addr, r3, regs );
-
-    /* Verify access to 1st operand                               */
-    /* 1st-operand replacement value is stored at 1st operand     */
-    if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-    {
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
-    }
-    ARCH_DEP(validate_operand) (op1addr, r3, 16-1, ACCTYPE_WRITE_SKP, regs);
     ARCH_DEP(vfetchc) ( op1r, 16-1, effective_addr4 + 112, b4, regs );
-    ARCH_DEP(wstorec) ( op1r, 16-1, op1addr, r3, regs );
+
+    /* Replacement values are stored, 1st operand last */
+    PLO_OPERAND( op2alet, ARCH_DEP(wstorec) ( op2r, 16-1, op2addr, r3, regs ) );
+    PLO_OPERAND( op3alet, ARCH_DEP(wstorec) ( op3r, 16-1, op3addr, r3, regs ) );
+    PLO_OPERAND( op1alet, ARCH_DEP(wstorec) ( op1r, 16-1, op1addr, r3, regs ) );
 
     return 0;
 }
@@ -2591,6 +2443,10 @@ char ur[4] = {0X00, 0X01, 0X02, 0X03};
 
     DW_CHECK(effective_addr4, regs);
 
+    /* Verify store access to the parameter list */
+    ARCH_DEP(validate_operand) (effective_addr4 + 48, b4, 112-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
     if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
@@ -2598,8 +2454,6 @@ char ur[4] = {0X00, 0X01, 0X02, 0X03};
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op1alet = ARCH_DEP(wfetch4)(effective_addr4 + 32, b4, regs);
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 1 */
@@ -2607,7 +2461,9 @@ char ur[4] = {0X00, 0X01, 0X02, 0X03};
     op1addr &= ADDRESS_MAXWRAP(regs);
     OW_CHECK(op1addr, regs);
 
-    ARCH_DEP(vfetchc)(op1, 32-1, op1addr, r3, regs);
+    PLO_OPERAND( op1alet,
+        ARCH_DEP(validate_operand) (op1addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs) );
+    PLO_OPERAND( op1alet, ARCH_DEP(vfetchc)(op1, 32-1, op1addr, r3, regs) );
     ARCH_DEP(vfetchc)(op1c, 32-1, effective_addr4 + 64, b4, regs);
 
     if(memcmp(op1c,op1,32) != 0)
@@ -2628,8 +2484,6 @@ char ur[4] = {0X00, 0X01, 0X02, 0X03};
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op2alet = ARCH_DEP(wfetch4)(effective_addr4 + 36, b4, regs);
-        regs->AR(r3) = op2alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 2 */
@@ -2637,7 +2491,9 @@ char ur[4] = {0X00, 0X01, 0X02, 0X03};
     op2addr &= ADDRESS_MAXWRAP(regs);
     OW_CHECK(op2addr, regs);
 
-    ARCH_DEP(vfetchc)(op2, 32-1, op2addr, r3, regs);
+    PLO_OPERAND( op2alet,
+        ARCH_DEP(validate_operand) (op2addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs) );
+    PLO_OPERAND( op2alet, ARCH_DEP(vfetchc)(op2, 32-1, op2addr, r3, regs) );
     ARCH_DEP(vfetchc)(op2c, 32-1, effective_addr4 + 96, b4, regs);
 
     if(memcmp(op2c,op2,32) != 0)
@@ -2658,8 +2514,6 @@ char ur[4] = {0X00, 0X01, 0X02, 0X03};
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op3alet = ARCH_DEP(wfetch4)(effective_addr4 + 40, b4, regs);
-        regs->AR(r3) = op3alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 2 */
@@ -2667,7 +2521,9 @@ char ur[4] = {0X00, 0X01, 0X02, 0X03};
     op3addr &= ADDRESS_MAXWRAP(regs);
     OW_CHECK(op3addr, regs);
 
-    ARCH_DEP(vfetchc)(op3, 32-1, op3addr, r3, regs);
+    PLO_OPERAND( op3alet,
+        ARCH_DEP(validate_operand) (op3addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs) );
+    PLO_OPERAND( op3alet, ARCH_DEP(vfetchc)(op3, 32-1, op3addr, r3, regs) );
     ARCH_DEP(vfetchc)(op3c, 32-1, effective_addr4 + 128, b4, regs);
 
     if(memcmp(op3c,op3,32) != 0)
@@ -2681,38 +2537,15 @@ char ur[4] = {0X00, 0X01, 0X02, 0X03};
         return 2;
     }
 
-    /* Verify access to 2nd operand                               */
-    /* 2nd-operand replacement value is stored at 2nd operand     */
-    if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-    {
-        regs->AR(r3) = op2alet;
-        SET_AEA_AR(regs, r3);
-    }
-    ARCH_DEP(validate_operand) (op2addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs);
+    /* Fetch all the replacement values before the first store */
     ARCH_DEP(vfetchc) ( op2r, 32-1, effective_addr4 + 192, b4, regs );
-    ARCH_DEP(wstorec) ( op2r, 32-1, op2addr, r3, regs );
-
-    /* Verify access to 3rd operand                               */
-    /* 3rd-operand replacement value is stored at 3rd operand     */
-    if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-    {
-        regs->AR(r3) = op3alet;
-        SET_AEA_AR(regs, r3);
-    }
-    ARCH_DEP(validate_operand) (op3addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs);
     ARCH_DEP(vfetchc) ( op3r, 32-1, effective_addr4 + 224, b4, regs );
-    ARCH_DEP(wstorec) ( op3r, 32-1, op3addr, r3, regs );
-
-    /* Verify access to 1st operand                               */
-    /* 1st-operand replacement value is stored at 1st operand     */
-    if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-    {
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
-    }
-    ARCH_DEP(validate_operand) (op1addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs);
     ARCH_DEP(vfetchc) ( op1r, 32-1, effective_addr4 + 160, b4, regs );
-    ARCH_DEP(wstorec) ( op1r, 32-1, op1addr, r3, regs );
+
+    /* Replacement values are stored, 1st operand last */
+    PLO_OPERAND( op2alet, ARCH_DEP(wstorec) ( op2r, 32-1, op2addr, r3, regs ) );
+    PLO_OPERAND( op3alet, ARCH_DEP(wstorec) ( op3r, 32-1, op3addr, r3, regs ) );
+    PLO_OPERAND( op1alet, ARCH_DEP(wstorec) ( op1r, 32-1, op1addr, r3, regs ) );
 
     return 0;
 }
@@ -2752,6 +2585,10 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
 
     DW_CHECK(effective_addr4, regs);
 
+    /* Verify store access to the parameter list */
+    ARCH_DEP(validate_operand) (effective_addr4 + 48, b4, 48-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
     if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
@@ -2759,8 +2596,6 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op1alet = ARCH_DEP(wfetch4)(effective_addr4 + 32, b4, regs);
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 1 */
@@ -2768,7 +2603,9 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
     op1addr &= ADDRESS_MAXWRAP(regs);
     FW_CHECK(op1addr, regs);
 
-    ARCH_DEP(vfetchc)(op1, 4-1, op1addr, r3, regs);
+    PLO_OPERAND( op1alet,
+        ARCH_DEP(validate_operand) (op1addr, r3, 4-1, ACCTYPE_WRITE_SKP, regs) );
+    PLO_OPERAND( op1alet, ARCH_DEP(vfetchc)(op1, 4-1, op1addr, r3, regs) );
     ARCH_DEP(vfetchc)(op1c, 4-1, effective_addr4 + 64, b4, regs);
 
     if(memcmp(op1c,op1,4) != 0)
@@ -2789,8 +2626,6 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op2alet = ARCH_DEP(wfetch4)(effective_addr4 + 36, b4, regs);
-        regs->AR(r3) = op2alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 2 */
@@ -2798,7 +2633,9 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
     op2addr &= ADDRESS_MAXWRAP(regs);
     FW_CHECK(op2addr, regs);
 
-    ARCH_DEP(vfetchc)(op2, 4-1, op2addr, r3, regs);
+    PLO_OPERAND( op2alet,
+        ARCH_DEP(validate_operand) (op2addr, r3, 4-1, ACCTYPE_WRITE_SKP, regs) );
+    PLO_OPERAND( op2alet, ARCH_DEP(vfetchc)(op2, 4-1, op2addr, r3, regs) );
     ARCH_DEP(vfetchc)(op2c, 4-1, effective_addr4 + 72, b4, regs);
 
     if(memcmp(op2c,op2,4) != 0)
@@ -2819,8 +2656,6 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op3alet = ARCH_DEP(wfetch4)(effective_addr4 + 40, b4, regs);
-        regs->AR(r3) = op3alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 3 */
@@ -2828,7 +2663,9 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
     op3addr &= ADDRESS_MAXWRAP(regs);
     FW_CHECK(op3addr, regs);
 
-    ARCH_DEP(vfetchc)(op3, 4-1, op3addr, r3, regs);
+    PLO_OPERAND( op3alet,
+        ARCH_DEP(validate_operand) (op3addr, r3, 4-1, ACCTYPE_WRITE_SKP, regs) );
+    PLO_OPERAND( op3alet, ARCH_DEP(vfetchc)(op3, 4-1, op3addr, r3, regs) );
     ARCH_DEP(vfetchc)(op3c, 4-1, effective_addr4 + 80, b4, regs);
 
     if(memcmp(op3c,op3,4) != 0)
@@ -2849,8 +2686,6 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op4alet = ARCH_DEP(wfetch4)(effective_addr4 + 44, b4, regs);
-        regs->AR(r3) = op4alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 4 */
@@ -2858,7 +2693,9 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
     op4addr &= ADDRESS_MAXWRAP(regs);
     FW_CHECK(op4addr, regs);
 
-    ARCH_DEP(vfetchc)(op4, 4-1, op4addr, r3, regs);
+    PLO_OPERAND( op4alet,
+        ARCH_DEP(validate_operand) (op4addr, r3, 4-1, ACCTYPE_WRITE_SKP, regs) );
+    PLO_OPERAND( op4alet, ARCH_DEP(vfetchc)(op4, 4-1, op4addr, r3, regs) );
     ARCH_DEP(vfetchc)(op4c, 4-1, effective_addr4 + 88, b4, regs);
 
     if(memcmp(op4c,op4,4) != 0)
@@ -2872,49 +2709,17 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
         return 2;
     }
 
-    /* Verify access to 2nd operand                               */
-    /* 2nd-operand replacement value is stored at 2nd operand     */
-    if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-    {
-        regs->AR(r3) = op2alet;
-        SET_AEA_AR(regs, r3);
-    }
-    ARCH_DEP(validate_operand) (op2addr, r3, 4-1, ACCTYPE_WRITE_SKP, regs);
+    /* Fetch all the replacement values before the first store */
     ARCH_DEP(vfetchc) ( op2r, 4-1, effective_addr4 + 104, b4, regs );
-    ARCH_DEP(wstorec) ( op2r, 4-1, op2addr, r3, regs );
-
-    /* Verify access to 3rd operand                               */
-    /* 3rd-operand replacement value is stored at 3rd operand     */
-    if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-    {
-        regs->AR(r3) = op3alet;
-        SET_AEA_AR(regs, r3);
-    }
-    ARCH_DEP(validate_operand) (op3addr, r3, 4-1, ACCTYPE_WRITE_SKP, regs);
     ARCH_DEP(vfetchc) ( op3r, 4-1, effective_addr4 + 112, b4, regs );
-    ARCH_DEP(wstorec) ( op3r, 4-1, op3addr, r3, regs );
-
-    /* Verify access to 4th operand                               */
-    /* 4th-operand replacement value is stored at 4th operand     */
-    if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-    {
-        regs->AR(r3) = op4alet;
-        SET_AEA_AR(regs, r3);
-    }
-    ARCH_DEP(validate_operand) (op4addr, r3, 4-1, ACCTYPE_WRITE_SKP, regs);
     ARCH_DEP(vfetchc) ( op4r, 4-1, effective_addr4 + 120, b4, regs );
-    ARCH_DEP(wstorec) ( op4r, 4-1, op4addr, r3, regs );
-
-    /* Verify access to 1st operand                               */
-    /* 1st-operand replacement value is stored at 1st operand     */
-    if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-    {
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
-    }
-    ARCH_DEP(validate_operand) (op1addr, r3, 4-1, ACCTYPE_WRITE_SKP, regs);
     ARCH_DEP(vfetchc) ( op1r, 4-1, effective_addr4 + 96, b4, regs );
-    ARCH_DEP(wstorec) ( op1r, 4-1, op1addr, r3, regs );
+
+    /* Replacement values are stored, 1st operand last */
+    PLO_OPERAND( op2alet, ARCH_DEP(wstorec) ( op2r, 4-1, op2addr, r3, regs ) );
+    PLO_OPERAND( op3alet, ARCH_DEP(wstorec) ( op3r, 4-1, op3addr, r3, regs ) );
+    PLO_OPERAND( op4alet, ARCH_DEP(wstorec) ( op4r, 4-1, op4addr, r3, regs ) );
+    PLO_OPERAND( op1alet, ARCH_DEP(wstorec) ( op1r, 4-1, op1addr, r3, regs ) );
 
     return 0;
 }
@@ -2954,6 +2759,10 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
 
     DW_CHECK(effective_addr4, regs);
 
+    /* Verify store access to the parameter list */
+    ARCH_DEP(validate_operand) (effective_addr4 + 48, b4, 48-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
     if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
@@ -2961,8 +2770,6 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op1alet = ARCH_DEP(wfetch4)(effective_addr4 + 32, b4, regs);
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 1 */
@@ -2970,7 +2777,9 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
     op1addr &= ADDRESS_MAXWRAP(regs);
     DW_CHECK(op1addr, regs);
 
-    ARCH_DEP(vfetchc)(op1, 8-1, op1addr, r3, regs);
+    PLO_OPERAND( op1alet,
+        ARCH_DEP(validate_operand) (op1addr, r3, 8-1, ACCTYPE_WRITE_SKP, regs) );
+    PLO_OPERAND( op1alet, ARCH_DEP(vfetchc)(op1, 8-1, op1addr, r3, regs) );
     ARCH_DEP(vfetchc)(op1c, 8-1, effective_addr4 + 64, b4, regs);
 
     if(memcmp(op1c,op1,8) != 0)
@@ -2991,8 +2800,6 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op2alet = ARCH_DEP(wfetch4)(effective_addr4 + 36, b4, regs);
-        regs->AR(r3) = op2alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 2 */
@@ -3000,7 +2807,9 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
     op2addr &= ADDRESS_MAXWRAP(regs);
     DW_CHECK(op2addr, regs);
 
-    ARCH_DEP(vfetchc)(op2, 8-1, op2addr, r3, regs);
+    PLO_OPERAND( op2alet,
+        ARCH_DEP(validate_operand) (op2addr, r3, 8-1, ACCTYPE_WRITE_SKP, regs) );
+    PLO_OPERAND( op2alet, ARCH_DEP(vfetchc)(op2, 8-1, op2addr, r3, regs) );
     ARCH_DEP(vfetchc)(op2c, 8-1, effective_addr4 + 72, b4, regs);
 
     if(memcmp(op2c,op2,8) != 0)
@@ -3021,8 +2830,6 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op3alet = ARCH_DEP(wfetch4)(effective_addr4 + 40, b4, regs);
-        regs->AR(r3) = op3alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 3 */
@@ -3030,7 +2837,9 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
     op3addr &= ADDRESS_MAXWRAP(regs);
     DW_CHECK(op3addr, regs);
 
-    ARCH_DEP(vfetchc)(op3, 8-1, op3addr, r3, regs);
+    PLO_OPERAND( op3alet,
+        ARCH_DEP(validate_operand) (op3addr, r3, 8-1, ACCTYPE_WRITE_SKP, regs) );
+    PLO_OPERAND( op3alet, ARCH_DEP(vfetchc)(op3, 8-1, op3addr, r3, regs) );
     ARCH_DEP(vfetchc)(op3c, 8-1, effective_addr4 + 80, b4, regs);
 
     if(memcmp(op3c,op3,8) != 0)
@@ -3051,8 +2860,6 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op4alet = ARCH_DEP(wfetch4)(effective_addr4 + 44, b4, regs);
-        regs->AR(r3) = op4alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 4 */
@@ -3060,7 +2867,9 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
     op4addr &= ADDRESS_MAXWRAP(regs);
     DW_CHECK(op4addr, regs);
 
-    ARCH_DEP(vfetchc)(op4, 8-1, op4addr, r3, regs);
+    PLO_OPERAND( op4alet,
+        ARCH_DEP(validate_operand) (op4addr, r3, 8-1, ACCTYPE_WRITE_SKP, regs) );
+    PLO_OPERAND( op4alet, ARCH_DEP(vfetchc)(op4, 8-1, op4addr, r3, regs) );
     ARCH_DEP(vfetchc)(op4c, 8-1, effective_addr4 + 88, b4, regs);
 
     if(memcmp(op4c,op4,8) != 0)
@@ -3074,49 +2883,17 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
         return 2;
     }
 
-    /* Verify access to 2nd operand                               */
-    /* 2nd-operand replacement value is stored at 2nd operand     */
-    if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-    {
-        regs->AR(r3) = op2alet;
-        SET_AEA_AR(regs, r3);
-    }
-    ARCH_DEP(validate_operand) (op2addr, r3, 8-1, ACCTYPE_WRITE_SKP, regs);
+    /* Fetch all the replacement values before the first store */
     ARCH_DEP(vfetchc) ( op2r, 8-1, effective_addr4 + 104, b4, regs );
-    ARCH_DEP(wstorec) ( op2r, 8-1, op2addr, r3, regs );
-
-    /* Verify access to 3rd operand                               */
-    /* 3rd-operand replacement value is stored at 3rd operand     */
-    if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-    {
-        regs->AR(r3) = op3alet;
-        SET_AEA_AR(regs, r3);
-    }
-    ARCH_DEP(validate_operand) (op3addr, r3, 8-1, ACCTYPE_WRITE_SKP, regs);
     ARCH_DEP(vfetchc) ( op3r, 8-1, effective_addr4 + 112, b4, regs );
-    ARCH_DEP(wstorec) ( op3r, 8-1, op3addr, r3, regs );
-
-    /* Verify access to 4th operand                               */
-    /* 4th-operand replacement value is stored at 4th operand     */
-    if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-    {
-        regs->AR(r3) = op4alet;
-        SET_AEA_AR(regs, r3);
-    }
-    ARCH_DEP(validate_operand) (op4addr, r3, 8-1, ACCTYPE_WRITE_SKP, regs);
     ARCH_DEP(vfetchc) ( op4r, 8-1, effective_addr4 + 120, b4, regs );
-    ARCH_DEP(wstorec) ( op4r, 8-1, op4addr, r3, regs );
-
-    /* Verify access to 1st operand                               */
-    /* 1st-operand replacement value is stored at 1st operand     */
-    if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-    {
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
-    }
-    ARCH_DEP(validate_operand) (op1addr, r3, 8-1, ACCTYPE_WRITE_SKP, regs);
     ARCH_DEP(vfetchc) ( op1r, 8-1, effective_addr4 + 96, b4, regs );
-    ARCH_DEP(wstorec) ( op1r, 8-1, op1addr, r3, regs );
+
+    /* Replacement values are stored, 1st operand last */
+    PLO_OPERAND( op2alet, ARCH_DEP(wstorec) ( op2r, 8-1, op2addr, r3, regs ) );
+    PLO_OPERAND( op3alet, ARCH_DEP(wstorec) ( op3r, 8-1, op3addr, r3, regs ) );
+    PLO_OPERAND( op4alet, ARCH_DEP(wstorec) ( op4r, 8-1, op4addr, r3, regs ) );
+    PLO_OPERAND( op1alet, ARCH_DEP(wstorec) ( op1r, 8-1, op1addr, r3, regs ) );
 
     return 0;
 }
@@ -3156,6 +2933,10 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
 
     DW_CHECK(effective_addr4, regs);
 
+    /* Verify store access to the parameter list */
+    ARCH_DEP(validate_operand) (effective_addr4 + 48, b4, 80-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
     if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
@@ -3163,8 +2944,6 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op1alet = ARCH_DEP(wfetch4)(effective_addr4 + 32, b4, regs);
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 1 */
@@ -3172,7 +2951,9 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
     op1addr &= ADDRESS_MAXWRAP(regs);
     QW_CHECK(op1addr, regs);
 
-    ARCH_DEP(vfetchc)(op1, 16-1, op1addr, r3, regs);
+    PLO_OPERAND( op1alet,
+        ARCH_DEP(validate_operand) (op1addr, r3, 16-1, ACCTYPE_WRITE_SKP, regs) );
+    PLO_OPERAND( op1alet, ARCH_DEP(vfetchc)(op1, 16-1, op1addr, r3, regs) );
     ARCH_DEP(vfetchc)(op1c, 16-1, effective_addr4 + 64, b4, regs);
 
     if(memcmp(op1c,op1,16) != 0)
@@ -3193,8 +2974,6 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op2alet = ARCH_DEP(wfetch4)(effective_addr4 + 36, b4, regs);
-        regs->AR(r3) = op2alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 2 */
@@ -3202,7 +2981,9 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
     op2addr &= ADDRESS_MAXWRAP(regs);
     QW_CHECK(op2addr, regs);
 
-    ARCH_DEP(vfetchc)(op2, 16-1, op2addr, r3, regs);
+    PLO_OPERAND( op2alet,
+        ARCH_DEP(validate_operand) (op2addr, r3, 16-1, ACCTYPE_WRITE_SKP, regs) );
+    PLO_OPERAND( op2alet, ARCH_DEP(vfetchc)(op2, 16-1, op2addr, r3, regs) );
     ARCH_DEP(vfetchc)(op2c, 16-1, effective_addr4 + 80, b4, regs);
 
     if(memcmp(op2c,op2,16) != 0)
@@ -3223,8 +3004,6 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op3alet = ARCH_DEP(wfetch4)(effective_addr4 + 40, b4, regs);
-        regs->AR(r3) = op3alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 3 */
@@ -3232,7 +3011,9 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
     op3addr &= ADDRESS_MAXWRAP(regs);
     QW_CHECK(op3addr, regs);
 
-    ARCH_DEP(vfetchc)(op3, 16-1, op3addr, r3, regs);
+    PLO_OPERAND( op3alet,
+        ARCH_DEP(validate_operand) (op3addr, r3, 16-1, ACCTYPE_WRITE_SKP, regs) );
+    PLO_OPERAND( op3alet, ARCH_DEP(vfetchc)(op3, 16-1, op3addr, r3, regs) );
     ARCH_DEP(vfetchc)(op3c, 16-1, effective_addr4 + 96, b4, regs);
 
     if(memcmp(op3c,op3,16) != 0)
@@ -3253,8 +3034,6 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op4alet = ARCH_DEP(wfetch4)(effective_addr4 + 44, b4, regs);
-        regs->AR(r3) = op4alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 4 */
@@ -3262,7 +3041,9 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
     op4addr &= ADDRESS_MAXWRAP(regs);
     QW_CHECK(op4addr, regs);
 
-    ARCH_DEP(vfetchc)(op4, 16-1, op4addr, r3, regs);
+    PLO_OPERAND( op4alet,
+        ARCH_DEP(validate_operand) (op4addr, r3, 16-1, ACCTYPE_WRITE_SKP, regs) );
+    PLO_OPERAND( op4alet, ARCH_DEP(vfetchc)(op4, 16-1, op4addr, r3, regs) );
     ARCH_DEP(vfetchc)(op4c, 16-1, effective_addr4 + 112, b4, regs);
 
     if(memcmp(op4c,op4,16) != 0)
@@ -3276,49 +3057,17 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
         return 2;
     }
 
-    /* Verify access to 2nd operand                               */
-    /* 2nd-operand replacement value is stored at 2nd operand     */
-    if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-    {
-        regs->AR(r3) = op2alet;
-        SET_AEA_AR(regs, r3);
-    }
-    ARCH_DEP(validate_operand) (op2addr, r3, 16-1, ACCTYPE_WRITE_SKP, regs);
+    /* Fetch all the replacement values before the first store */
     ARCH_DEP(vfetchc) ( op2r, 16-1, effective_addr4 + 144, b4, regs );
-    ARCH_DEP(wstorec) ( op2r, 16-1, op2addr, r3, regs );
-
-    /* Verify access to 3rd operand                               */
-    /* 3rd-operand replacement value is stored at 3rd operand     */
-    if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-    {
-        regs->AR(r3) = op3alet;
-        SET_AEA_AR(regs, r3);
-    }
-    ARCH_DEP(validate_operand) (op3addr, r3, 16-1, ACCTYPE_WRITE_SKP, regs);
     ARCH_DEP(vfetchc) ( op3r, 16-1, effective_addr4 + 160, b4, regs );
-    ARCH_DEP(wstorec) ( op3r, 16-1, op3addr, r3, regs );
-
-    /* Verify access to 4th operand                               */
-    /* 4th-operand replacement value is stored at 4th operand     */
-    if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-    {
-        regs->AR(r3) = op4alet;
-        SET_AEA_AR(regs, r3);
-    }
-    ARCH_DEP(validate_operand) (op4addr, r3, 16-1, ACCTYPE_WRITE_SKP, regs);
     ARCH_DEP(vfetchc) ( op4r, 16-1, effective_addr4 + 176, b4, regs );
-    ARCH_DEP(wstorec) ( op4r, 16-1, op4addr, r3, regs );
-
-    /* Verify access to 1st operand                               */
-    /* 1st-operand replacement value is stored at 1st operand     */
-    if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-    {
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
-    }
-    ARCH_DEP(validate_operand) (op1addr, r3, 16-1, ACCTYPE_WRITE_SKP, regs);
     ARCH_DEP(vfetchc) ( op1r, 16-1, effective_addr4 + 128, b4, regs );
-    ARCH_DEP(wstorec) ( op1r, 16-1, op1addr, r3, regs );
+
+    /* Replacement values are stored, 1st operand last */
+    PLO_OPERAND( op2alet, ARCH_DEP(wstorec) ( op2r, 16-1, op2addr, r3, regs ) );
+    PLO_OPERAND( op3alet, ARCH_DEP(wstorec) ( op3r, 16-1, op3addr, r3, regs ) );
+    PLO_OPERAND( op4alet, ARCH_DEP(wstorec) ( op4r, 16-1, op4addr, r3, regs ) );
+    PLO_OPERAND( op1alet, ARCH_DEP(wstorec) ( op1r, 16-1, op1addr, r3, regs ) );
 
     return 0;
 }
@@ -3358,6 +3107,10 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
 
     DW_CHECK(effective_addr4, regs);
 
+    /* Verify store access to the parameter list */
+    ARCH_DEP(validate_operand) (effective_addr4 + 48, b4, 144-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
     if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
@@ -3365,8 +3118,6 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op1alet = ARCH_DEP(wfetch4)(effective_addr4 + 32, b4, regs);
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 1 */
@@ -3374,7 +3125,9 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
     op1addr &= ADDRESS_MAXWRAP(regs);
     OW_CHECK(op1addr, regs);
 
-    ARCH_DEP(vfetchc)(op1, 32-1, op1addr, r3, regs);
+    PLO_OPERAND( op1alet,
+        ARCH_DEP(validate_operand) (op1addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs) );
+    PLO_OPERAND( op1alet, ARCH_DEP(vfetchc)(op1, 32-1, op1addr, r3, regs) );
     ARCH_DEP(vfetchc)(op1c, 32-1, effective_addr4 + 64, b4, regs);
 
     if(memcmp(op1c,op1,32) != 0)
@@ -3395,8 +3148,6 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op2alet = ARCH_DEP(wfetch4)(effective_addr4 + 36, b4, regs);
-        regs->AR(r3) = op2alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 2 */
@@ -3404,7 +3155,9 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
     op2addr &= ADDRESS_MAXWRAP(regs);
     OW_CHECK(op2addr, regs);
 
-    ARCH_DEP(vfetchc)(op2, 32-1, op2addr, r3, regs);
+    PLO_OPERAND( op2alet,
+        ARCH_DEP(validate_operand) (op2addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs) );
+    PLO_OPERAND( op2alet, ARCH_DEP(vfetchc)(op2, 32-1, op2addr, r3, regs) );
     ARCH_DEP(vfetchc)(op2c, 32-1, effective_addr4 + 96, b4, regs);
 
     if(memcmp(op2c,op2,32) != 0)
@@ -3425,8 +3178,6 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op3alet = ARCH_DEP(wfetch4)(effective_addr4 + 40, b4, regs);
-        regs->AR(r3) = op3alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 3 */
@@ -3434,7 +3185,9 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
     op3addr &= ADDRESS_MAXWRAP(regs);
     OW_CHECK(op3addr, regs);
 
-    ARCH_DEP(vfetchc)(op3, 32-1, op3addr, r3, regs);
+    PLO_OPERAND( op3alet,
+        ARCH_DEP(validate_operand) (op3addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs) );
+    PLO_OPERAND( op3alet, ARCH_DEP(vfetchc)(op3, 32-1, op3addr, r3, regs) );
     ARCH_DEP(vfetchc)(op3c, 32-1, effective_addr4 + 128, b4, regs);
 
     if(memcmp(op3c,op3,32) != 0)
@@ -3455,8 +3208,6 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op4alet = ARCH_DEP(wfetch4)(effective_addr4 + 44, b4, regs);
-        regs->AR(r3) = op4alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 4 */
@@ -3464,7 +3215,9 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
     op4addr &= ADDRESS_MAXWRAP(regs);
     OW_CHECK(op4addr, regs);
 
-    ARCH_DEP(vfetchc)(op4, 32-1, op4addr, r3, regs);
+    PLO_OPERAND( op4alet,
+        ARCH_DEP(validate_operand) (op4addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs) );
+    PLO_OPERAND( op4alet, ARCH_DEP(vfetchc)(op4, 32-1, op4addr, r3, regs) );
     ARCH_DEP(vfetchc)(op4c, 32-1, effective_addr4 + 160, b4, regs);
 
     if(memcmp(op4c,op4,32) != 0)
@@ -3478,49 +3231,17 @@ char ur[5] = {0X00, 0X01, 0X02, 0X03, 0X04};
         return 2;
     }
 
-    /* Verify access to 2nd operand                               */
-    /* 2nd-operand replacement value is stored at 2nd operand     */
-    if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-    {
-        regs->AR(r3) = op2alet;
-        SET_AEA_AR(regs, r3);
-    }
-    ARCH_DEP(validate_operand) (op2addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs);
+    /* Fetch all the replacement values before the first store */
     ARCH_DEP(vfetchc) ( op2r, 32-1, effective_addr4 + 224, b4, regs );
-    ARCH_DEP(wstorec) ( op2r, 32-1, op2addr, r3, regs );
-
-    /* Verify access to 3rd operand                               */
-    /* 3rd-operand replacement value is stored at 3rd operand     */
-    if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-    {
-        regs->AR(r3) = op3alet;
-        SET_AEA_AR(regs, r3);
-    }
-    ARCH_DEP(validate_operand) (op3addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs);
     ARCH_DEP(vfetchc) ( op3r, 32-1, effective_addr4 + 256, b4, regs );
-    ARCH_DEP(wstorec) ( op3r, 32-1, op3addr, r3, regs );
-
-    /* Verify access to 4th operand                               */
-    /* 4th-operand replacement value is stored at 4th operand     */
-    if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-    {
-        regs->AR(r3) = op4alet;
-        SET_AEA_AR(regs, r3);
-    }
-    ARCH_DEP(validate_operand) (op4addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs);
     ARCH_DEP(vfetchc) ( op4r, 32-1, effective_addr4 + 288, b4, regs );
-    ARCH_DEP(wstorec) ( op4r, 32-1, op4addr, r3, regs );
-
-    /* Verify access to 1st operand                               */
-    /* 1st-operand replacement value is stored at 1st operand     */
-    if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
-    {
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
-    }
-    ARCH_DEP(validate_operand) (op1addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs);
     ARCH_DEP(vfetchc) ( op1r, 32-1, effective_addr4 + 192, b4, regs );
-    ARCH_DEP(wstorec) ( op1r, 32-1, op1addr, r3, regs );
+
+    /* Replacement values are stored, 1st operand last */
+    PLO_OPERAND( op2alet, ARCH_DEP(wstorec) ( op2r, 32-1, op2addr, r3, regs ) );
+    PLO_OPERAND( op3alet, ARCH_DEP(wstorec) ( op3r, 32-1, op3addr, r3, regs ) );
+    PLO_OPERAND( op4alet, ARCH_DEP(wstorec) ( op4r, 32-1, op4addr, r3, regs ) );
+    PLO_OPERAND( op1alet, ARCH_DEP(wstorec) ( op1r, 32-1, op1addr, r3, regs ) );
 
     return 0;
 }
@@ -3542,6 +3263,10 @@ VADR op1addr;
 
     DW_CHECK(effective_addr4, regs);
 
+    /* Verify store access to the parameter list */
+    ARCH_DEP(validate_operand) (effective_addr4 + 64, b4, 32-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
     if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
@@ -3549,8 +3274,6 @@ VADR op1addr;
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op1alet = ARCH_DEP(wfetch4)(effective_addr4 + 32, b4, regs);
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 1 */
@@ -3558,7 +3281,7 @@ VADR op1addr;
     op1addr &= ADDRESS_MAXWRAP(regs);
     OW_CHECK(op1addr, regs);
 
-    ARCH_DEP(vfetchc) (op1, 32-1, op1addr, r3, regs);
+    PLO_OPERAND( op1alet, ARCH_DEP(vfetchc) (op1, 32-1, op1addr, r3, regs) );
     ARCH_DEP(wstorec) (op1, 32-1, effective_addr4 + 64, b4, regs );
 
     return 0;   /* note: this function does NOT set cc */
@@ -3585,6 +3308,10 @@ VADR op1addr,
 
     DW_CHECK(effective_addr4, regs);
 
+    /* Verify store access to the parameter list */
+    ARCH_DEP(validate_operand) (effective_addr4 + 64, b4, 32-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
     if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
@@ -3592,8 +3319,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op1alet = ARCH_DEP(wfetch4)(effective_addr4 + 32, b4, regs);
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 1 */
@@ -3601,8 +3326,7 @@ VADR op1addr,
     op1addr &= ADDRESS_MAXWRAP(regs);
     QW_CHECK(op1addr, regs);
 
-    ARCH_DEP(vfetchc) (op1, 16-1, op1addr, r3, regs);
-    ARCH_DEP(wstorec) (op1, 16-1, effective_addr4 + 64, b4, regs );
+    PLO_OPERAND( op1alet, ARCH_DEP(vfetchc) (op1, 16-1, op1addr, r3, regs) );
 
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -3611,8 +3335,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op2alet = ARCH_DEP(wfetch4)(effective_addr4 + 36, b4, regs);
-        regs->AR(r3) = op2alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 2 */
@@ -3620,7 +3342,10 @@ VADR op1addr,
     op2addr &= ADDRESS_MAXWRAP(regs);
     QW_CHECK(op2addr, regs);
 
-    ARCH_DEP(vfetchc) (op2, 16-1, op2addr, r3, regs);
+    PLO_OPERAND( op2alet, ARCH_DEP(vfetchc) (op2, 16-1, op2addr, r3, regs) );
+
+    /* All operands fetched, store them in the parameter list */
+    ARCH_DEP(wstorec) (op1, 16-1, effective_addr4 + 64, b4, regs );
     ARCH_DEP(wstorec) (op2, 16-1, effective_addr4 +80, b4, regs );
 
     return 0;   /* note: this function does NOT set cc */
@@ -3647,6 +3372,10 @@ VADR op1addr,
 
     DW_CHECK(effective_addr4, regs);
 
+    /* Verify store access to the parameter list */
+    ARCH_DEP(validate_operand) (effective_addr4 + 64, b4, 64-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
     if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
@@ -3654,8 +3383,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op1alet = ARCH_DEP(wfetch4)(effective_addr4 + 32, b4, regs);
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 1 */
@@ -3663,8 +3390,7 @@ VADR op1addr,
     op1addr &= ADDRESS_MAXWRAP(regs);
     OW_CHECK(op1addr, regs);
 
-    ARCH_DEP(vfetchc) (op1, 32-1, op1addr, r3, regs);
-    ARCH_DEP(wstorec) (op1, 32-1, effective_addr4 + 64, b4, regs );
+    PLO_OPERAND( op1alet, ARCH_DEP(vfetchc) (op1, 32-1, op1addr, r3, regs) );
 
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -3673,8 +3399,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op2alet = ARCH_DEP(wfetch4)(effective_addr4 + 36, b4, regs);
-        regs->AR(r3) = op2alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 2 */
@@ -3682,7 +3406,10 @@ VADR op1addr,
     op2addr &= ADDRESS_MAXWRAP(regs);
     OW_CHECK(op2addr, regs);
 
-    ARCH_DEP(vfetchc) (op2, 32-1, op2addr, r3, regs);
+    PLO_OPERAND( op2alet, ARCH_DEP(vfetchc) (op2, 32-1, op2addr, r3, regs) );
+
+    /* All operands fetched, store them in the parameter list */
+    ARCH_DEP(wstorec) (op1, 32-1, effective_addr4 + 64, b4, regs );
     ARCH_DEP(wstorec) (op2, 32-1, effective_addr4 + 96, b4, regs );
 
     return 0;   /* note: this function does NOT set cc */
@@ -3712,6 +3439,10 @@ VADR op1addr,
 
     DW_CHECK(effective_addr4, regs);
 
+    /* Verify store access to the parameter list */
+    ARCH_DEP(validate_operand) (effective_addr4 + 64, b4, 24-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
     if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
@@ -3719,8 +3450,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op1alet = ARCH_DEP(wfetch4)(effective_addr4 + 32, b4, regs);
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 1 */
@@ -3728,8 +3457,7 @@ VADR op1addr,
     op1addr &= ADDRESS_MAXWRAP(regs);
     FW_CHECK(op1addr, regs);
 
-    ARCH_DEP(vfetchc) (op1, 4-1, op1addr, r3, regs);
-    ARCH_DEP(wstorec) (op1, 4-1, effective_addr4 + 64, b4, regs );
+    PLO_OPERAND( op1alet, ARCH_DEP(vfetchc) (op1, 4-1, op1addr, r3, regs) );
 
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -3738,8 +3466,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op2alet = ARCH_DEP(wfetch4)(effective_addr4 + 36, b4, regs);
-        regs->AR(r3) = op2alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 2 */
@@ -3747,8 +3473,7 @@ VADR op1addr,
     op2addr &= ADDRESS_MAXWRAP(regs);
     FW_CHECK(op2addr, regs);
 
-    ARCH_DEP(vfetchc) (op2, 4-1, op2addr, r3, regs);
-    ARCH_DEP(wstorec) (op2, 4-1, effective_addr4 + 72, b4, regs );
+    PLO_OPERAND( op2alet, ARCH_DEP(vfetchc) (op2, 4-1, op2addr, r3, regs) );
 
     /* When in ar mode, ar3 is used to access the
         operand. The alet is fetched from the pl */
@@ -3757,8 +3482,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op3alet = ARCH_DEP(wfetch4)(effective_addr4 + 40, b4, regs);
-        regs->AR(r3) = op3alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 3 */
@@ -3766,7 +3489,11 @@ VADR op1addr,
     op3addr &= ADDRESS_MAXWRAP(regs);
     FW_CHECK(op3addr, regs);
 
-    ARCH_DEP(vfetchc) (op3, 4-1, op3addr, r3, regs);
+    PLO_OPERAND( op3alet, ARCH_DEP(vfetchc) (op3, 4-1, op3addr, r3, regs) );
+
+    /* All operands fetched, store them in the parameter list */
+    ARCH_DEP(wstorec) (op1, 4-1, effective_addr4 + 64, b4, regs );
+    ARCH_DEP(wstorec) (op2, 4-1, effective_addr4 + 72, b4, regs );
     ARCH_DEP(wstorec) (op3, 4-1, effective_addr4 + 80, b4, regs );
 
     return 0;   /* note: this function does NOT set cc */
@@ -3795,6 +3522,10 @@ VADR op1addr,
 
     DW_CHECK(effective_addr4, regs);
 
+    /* Verify store access to the parameter list */
+    ARCH_DEP(validate_operand) (effective_addr4 + 64, b4, 24-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
     if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
@@ -3802,8 +3533,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op1alet = ARCH_DEP(wfetch4)(effective_addr4 + 32, b4, regs);
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 1 */
@@ -3811,8 +3540,7 @@ VADR op1addr,
     op1addr &= ADDRESS_MAXWRAP(regs);
     DW_CHECK(op1addr, regs);
 
-    ARCH_DEP(vfetchc) (op1, 8-1, op1addr, r3, regs);
-    ARCH_DEP(wstorec) (op1, 8-1, effective_addr4 + 64, b4, regs );
+    PLO_OPERAND( op1alet, ARCH_DEP(vfetchc) (op1, 8-1, op1addr, r3, regs) );
 
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -3821,8 +3549,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op2alet = ARCH_DEP(wfetch4)(effective_addr4 + 36, b4, regs);
-        regs->AR(r3) = op2alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 2 */
@@ -3830,8 +3556,7 @@ VADR op1addr,
     op2addr &= ADDRESS_MAXWRAP(regs);
     DW_CHECK(op2addr, regs);
 
-    ARCH_DEP(vfetchc) (op2, 8-1, op2addr, r3, regs);
-    ARCH_DEP(wstorec) (op2, 8-1, effective_addr4 + 72, b4, regs );
+    PLO_OPERAND( op2alet, ARCH_DEP(vfetchc) (op2, 8-1, op2addr, r3, regs) );
 
     /* When in ar mode, ar3 is used to access the
         operand. The alet is fetched from the pl */
@@ -3840,8 +3565,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op3alet = ARCH_DEP(wfetch4)(effective_addr4 + 40, b4, regs);
-        regs->AR(r3) = op3alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 3 */
@@ -3849,7 +3572,11 @@ VADR op1addr,
     op3addr &= ADDRESS_MAXWRAP(regs);
     DW_CHECK(op3addr, regs);
 
-    ARCH_DEP(vfetchc) (op3, 8-1, op3addr, r3, regs);
+    PLO_OPERAND( op3alet, ARCH_DEP(vfetchc) (op3, 8-1, op3addr, r3, regs) );
+
+    /* All operands fetched, store them in the parameter list */
+    ARCH_DEP(wstorec) (op1, 8-1, effective_addr4 + 64, b4, regs );
+    ARCH_DEP(wstorec) (op2, 8-1, effective_addr4 + 72, b4, regs );
     ARCH_DEP(wstorec) (op3, 8-1, effective_addr4 + 80, b4, regs );
 
     return 0;   /* note: this function does NOT set cc */
@@ -3879,6 +3606,10 @@ VADR op1addr,
 
     DW_CHECK(effective_addr4, regs);
 
+    /* Verify store access to the parameter list */
+    ARCH_DEP(validate_operand) (effective_addr4 + 64, b4, 48-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
     if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
@@ -3886,8 +3617,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op1alet = ARCH_DEP(wfetch4)(effective_addr4 + 32, b4, regs);
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 1 */
@@ -3895,8 +3624,7 @@ VADR op1addr,
     op1addr &= ADDRESS_MAXWRAP(regs);
     QW_CHECK(op1addr, regs);
 
-    ARCH_DEP(vfetchc) (op1, 16-1, op1addr, r3, regs);
-    ARCH_DEP(wstorec) (op1, 16-1, effective_addr4 + 64, b4, regs );
+    PLO_OPERAND( op1alet, ARCH_DEP(vfetchc) (op1, 16-1, op1addr, r3, regs) );
 
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -3905,8 +3633,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op2alet = ARCH_DEP(wfetch4)(effective_addr4 + 36, b4, regs);
-        regs->AR(r3) = op2alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 2 */
@@ -3914,8 +3640,7 @@ VADR op1addr,
     op2addr &= ADDRESS_MAXWRAP(regs);
     QW_CHECK(op2addr, regs);
 
-    ARCH_DEP(vfetchc) (op2, 16-1, op2addr, r3, regs);
-    ARCH_DEP(wstorec) (op2, 16-1, effective_addr4 + 80, b4, regs );
+    PLO_OPERAND( op2alet, ARCH_DEP(vfetchc) (op2, 16-1, op2addr, r3, regs) );
 
     /* When in ar mode, ar3 is used to access the
         operand. The alet is fetched from the pl */
@@ -3924,8 +3649,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op3alet = ARCH_DEP(wfetch4)(effective_addr4 + 40, b4, regs);
-        regs->AR(r3) = op3alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 3 */
@@ -3933,7 +3656,11 @@ VADR op1addr,
     op3addr &= ADDRESS_MAXWRAP(regs);
     QW_CHECK(op3addr, regs);
 
-    ARCH_DEP(vfetchc) (op3, 16-1, op3addr, r3, regs);
+    PLO_OPERAND( op3alet, ARCH_DEP(vfetchc) (op3, 16-1, op3addr, r3, regs) );
+
+    /* All operands fetched, store them in the parameter list */
+    ARCH_DEP(wstorec) (op1, 16-1, effective_addr4 + 64, b4, regs );
+    ARCH_DEP(wstorec) (op2, 16-1, effective_addr4 + 80, b4, regs );
     ARCH_DEP(wstorec) (op3, 16-1, effective_addr4 + 96, b4, regs );
 
     return 0;   /* note: this function does NOT set cc */
@@ -3963,6 +3690,10 @@ VADR op1addr,
 
     DW_CHECK(effective_addr4, regs);
 
+    /* Verify store access to the parameter list */
+    ARCH_DEP(validate_operand) (effective_addr4 + 64, b4, 96-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
     if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
@@ -3970,8 +3701,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op1alet = ARCH_DEP(wfetch4)(effective_addr4 + 32, b4, regs);
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 1 */
@@ -3979,8 +3708,7 @@ VADR op1addr,
     op1addr &= ADDRESS_MAXWRAP(regs);
     OW_CHECK(op1addr, regs);
 
-    ARCH_DEP(vfetchc) (op1, 32-1, op1addr, r3, regs);
-    ARCH_DEP(wstorec) (op1, 32-1, effective_addr4 + 64, b4, regs );
+    PLO_OPERAND( op1alet, ARCH_DEP(vfetchc) (op1, 32-1, op1addr, r3, regs) );
 
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -3989,8 +3717,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op2alet = ARCH_DEP(wfetch4)(effective_addr4 + 36, b4, regs);
-        regs->AR(r3) = op2alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 2 */
@@ -3998,8 +3724,7 @@ VADR op1addr,
     op2addr &= ADDRESS_MAXWRAP(regs);
     OW_CHECK(op2addr, regs);
 
-    ARCH_DEP(vfetchc) (op2, 32-1, op2addr, r3, regs);
-    ARCH_DEP(wstorec) (op2, 32-1, effective_addr4 + 96, b4, regs );
+    PLO_OPERAND( op2alet, ARCH_DEP(vfetchc) (op2, 32-1, op2addr, r3, regs) );
 
     /* When in ar mode, ar3 is used to access the
         operand. The alet is fetched from the pl */
@@ -4008,8 +3733,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op3alet = ARCH_DEP(wfetch4)(effective_addr4 + 40, b4, regs);
-        regs->AR(r3) = op3alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 3 */
@@ -4017,7 +3740,11 @@ VADR op1addr,
     op3addr &= ADDRESS_MAXWRAP(regs);
     OW_CHECK(op3addr, regs);
 
-    ARCH_DEP(vfetchc) (op3, 32-1, op3addr, r3, regs);
+    PLO_OPERAND( op3alet, ARCH_DEP(vfetchc) (op3, 32-1, op3addr, r3, regs) );
+
+    /* All operands fetched, store them in the parameter list */
+    ARCH_DEP(wstorec) (op1, 32-1, effective_addr4 + 64, b4, regs );
+    ARCH_DEP(wstorec) (op2, 32-1, effective_addr4 + 96, b4, regs );
     ARCH_DEP(wstorec) (op3, 32-1, effective_addr4 + 128, b4, regs );
 
     return 0;   /* note: this function does NOT set cc */
@@ -4051,6 +3778,10 @@ VADR op1addr,
 
     DW_CHECK(effective_addr4, regs);
 
+    /* Verify store access to the parameter list */
+    ARCH_DEP(validate_operand) (effective_addr4 + 64, b4, 32-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
     if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
@@ -4058,8 +3789,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op1alet = ARCH_DEP(wfetch4)(effective_addr4 + 32, b4, regs);
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 1 */
@@ -4067,8 +3796,7 @@ VADR op1addr,
     op1addr &= ADDRESS_MAXWRAP(regs);
     FW_CHECK(op1addr, regs);
 
-    ARCH_DEP(vfetchc) (op1, 4-1, op1addr, r3, regs);
-    ARCH_DEP(wstorec) (op1, 4-1, effective_addr4 + 64, b4, regs );
+    PLO_OPERAND( op1alet, ARCH_DEP(vfetchc) (op1, 4-1, op1addr, r3, regs) );
 
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -4077,8 +3805,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op2alet = ARCH_DEP(wfetch4)(effective_addr4 + 36, b4, regs);
-        regs->AR(r3) = op2alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 2 */
@@ -4086,8 +3812,7 @@ VADR op1addr,
     op2addr &= ADDRESS_MAXWRAP(regs);
     FW_CHECK(op2addr, regs);
 
-    ARCH_DEP(vfetchc) (op2, 4-1, op2addr, r3, regs);
-    ARCH_DEP(wstorec) (op2, 4-1, effective_addr4 + 72, b4, regs );
+    PLO_OPERAND( op2alet, ARCH_DEP(vfetchc) (op2, 4-1, op2addr, r3, regs) );
 
     /* When in ar mode, ar3 is used to access the
         operand. The alet is fetched from the pl */
@@ -4096,8 +3821,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op3alet = ARCH_DEP(wfetch4)(effective_addr4 + 40, b4, regs);
-        regs->AR(r3) = op3alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 3 */
@@ -4105,8 +3828,7 @@ VADR op1addr,
     op3addr &= ADDRESS_MAXWRAP(regs);
     FW_CHECK(op3addr, regs);
 
-    ARCH_DEP(vfetchc) (op3, 4-1, op3addr, r3, regs);
-    ARCH_DEP(wstorec) (op3, 4-1, effective_addr4 + 80, b4, regs );
+    PLO_OPERAND( op3alet, ARCH_DEP(vfetchc) (op3, 4-1, op3addr, r3, regs) );
 
     /* When in ar mode, ar3 is used to access the
         operand. The alet is fetched from the pl */
@@ -4115,8 +3837,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op4alet = ARCH_DEP(wfetch4)(effective_addr4 + 44, b4, regs);
-        regs->AR(r3) = op4alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 4 */
@@ -4124,7 +3844,12 @@ VADR op1addr,
     op4addr &= ADDRESS_MAXWRAP(regs);
     FW_CHECK(op4addr, regs);
 
-    ARCH_DEP(vfetchc) (op4, 4-1, op4addr, r3, regs);
+    PLO_OPERAND( op4alet, ARCH_DEP(vfetchc) (op4, 4-1, op4addr, r3, regs) );
+
+    /* All operands fetched, store them in the parameter list */
+    ARCH_DEP(wstorec) (op1, 4-1, effective_addr4 + 64, b4, regs );
+    ARCH_DEP(wstorec) (op2, 4-1, effective_addr4 + 72, b4, regs );
+    ARCH_DEP(wstorec) (op3, 4-1, effective_addr4 + 80, b4, regs );
     ARCH_DEP(wstorec) (op4, 4-1, effective_addr4 + 88, b4, regs );
 
     return 0;   /* note: this function does NOT set cc */
@@ -4156,6 +3881,10 @@ VADR op1addr,
 
     DW_CHECK(effective_addr4, regs);
 
+    /* Verify store access to the parameter list */
+    ARCH_DEP(validate_operand) (effective_addr4 + 64, b4, 32-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
     if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
@@ -4163,8 +3892,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op1alet = ARCH_DEP(wfetch4)(effective_addr4 + 32, b4, regs);
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 1 */
@@ -4172,8 +3899,7 @@ VADR op1addr,
     op1addr &= ADDRESS_MAXWRAP(regs);
     DW_CHECK(op1addr, regs);
 
-    ARCH_DEP(vfetchc) (op1, 8-1, op1addr, r3, regs);
-    ARCH_DEP(wstorec) (op1, 8-1, effective_addr4 + 64, b4, regs );
+    PLO_OPERAND( op1alet, ARCH_DEP(vfetchc) (op1, 8-1, op1addr, r3, regs) );
 
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -4182,8 +3908,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op2alet = ARCH_DEP(wfetch4)(effective_addr4 + 36, b4, regs);
-        regs->AR(r3) = op2alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 2 */
@@ -4191,8 +3915,7 @@ VADR op1addr,
     op2addr &= ADDRESS_MAXWRAP(regs);
     DW_CHECK(op2addr, regs);
 
-    ARCH_DEP(vfetchc) (op2, 8-1, op2addr, r3, regs);
-    ARCH_DEP(wstorec) (op2, 8-1, effective_addr4 + 72, b4, regs );
+    PLO_OPERAND( op2alet, ARCH_DEP(vfetchc) (op2, 8-1, op2addr, r3, regs) );
 
     /* When in ar mode, ar3 is used to access the
         operand. The alet is fetched from the pl */
@@ -4201,8 +3924,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op3alet = ARCH_DEP(wfetch4)(effective_addr4 + 40, b4, regs);
-        regs->AR(r3) = op3alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 3 */
@@ -4210,8 +3931,7 @@ VADR op1addr,
     op3addr &= ADDRESS_MAXWRAP(regs);
     DW_CHECK(op3addr, regs);
 
-    ARCH_DEP(vfetchc) (op3, 8-1, op3addr, r3, regs);
-    ARCH_DEP(wstorec) (op3, 8-1, effective_addr4 + 80, b4, regs );
+    PLO_OPERAND( op3alet, ARCH_DEP(vfetchc) (op3, 8-1, op3addr, r3, regs) );
 
     /* When in ar mode, ar3 is used to access the
         operand. The alet is fetched from the pl */
@@ -4220,8 +3940,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op4alet = ARCH_DEP(wfetch4)(effective_addr4 + 44, b4, regs);
-        regs->AR(r3) = op4alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 4 */
@@ -4229,7 +3947,12 @@ VADR op1addr,
     op4addr &= ADDRESS_MAXWRAP(regs);
     DW_CHECK(op4addr, regs);
 
-    ARCH_DEP(vfetchc) (op4, 8-1, op4addr, r3, regs);
+    PLO_OPERAND( op4alet, ARCH_DEP(vfetchc) (op4, 8-1, op4addr, r3, regs) );
+
+    /* All operands fetched, store them in the parameter list */
+    ARCH_DEP(wstorec) (op1, 8-1, effective_addr4 + 64, b4, regs );
+    ARCH_DEP(wstorec) (op2, 8-1, effective_addr4 + 72, b4, regs );
+    ARCH_DEP(wstorec) (op3, 8-1, effective_addr4 + 80, b4, regs );
     ARCH_DEP(wstorec) (op4, 8-1, effective_addr4 + 88, b4, regs );
 
     return 0;   /* note: this function does NOT set cc */
@@ -4262,6 +3985,10 @@ VADR op1addr,
 
     DW_CHECK(effective_addr4, regs);
 
+    /* Verify store access to the parameter list */
+    ARCH_DEP(validate_operand) (effective_addr4 + 64, b4, 64-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
     if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
@@ -4269,8 +3996,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op1alet = ARCH_DEP(wfetch4)(effective_addr4 + 32, b4, regs);
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 1 */
@@ -4278,8 +4003,7 @@ VADR op1addr,
     op1addr &= ADDRESS_MAXWRAP(regs);
     QW_CHECK(op1addr, regs);
 
-    ARCH_DEP(vfetchc) (op1, 16-1, op1addr, r3, regs);
-    ARCH_DEP(wstorec) (op1, 16-1, effective_addr4 + 64, b4, regs );
+    PLO_OPERAND( op1alet, ARCH_DEP(vfetchc) (op1, 16-1, op1addr, r3, regs) );
 
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -4288,8 +4012,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op2alet = ARCH_DEP(wfetch4)(effective_addr4 + 36, b4, regs);
-        regs->AR(r3) = op2alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 2 */
@@ -4297,8 +4019,7 @@ VADR op1addr,
     op2addr &= ADDRESS_MAXWRAP(regs);
     QW_CHECK(op2addr, regs);
 
-    ARCH_DEP(vfetchc) (op2, 16-1, op2addr, r3, regs);
-    ARCH_DEP(wstorec) (op2, 16-1, effective_addr4 + 80, b4, regs );
+    PLO_OPERAND( op2alet, ARCH_DEP(vfetchc) (op2, 16-1, op2addr, r3, regs) );
 
     /* When in ar mode, ar3 is used to access the
         operand. The alet is fetched from the pl */
@@ -4307,8 +4028,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op3alet = ARCH_DEP(wfetch4)(effective_addr4 + 40, b4, regs);
-        regs->AR(r3) = op3alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 3 */
@@ -4316,8 +4035,7 @@ VADR op1addr,
     op3addr &= ADDRESS_MAXWRAP(regs);
     QW_CHECK(op3addr, regs);
 
-    ARCH_DEP(vfetchc) (op3, 16-1, op3addr, r3, regs);
-    ARCH_DEP(wstorec) (op3, 16-1, effective_addr4 + 96, b4, regs );
+    PLO_OPERAND( op3alet, ARCH_DEP(vfetchc) (op3, 16-1, op3addr, r3, regs) );
 
     /* When in ar mode, ar3 is used to access the
         operand. The alet is fetched from the pl */
@@ -4326,8 +4044,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op4alet = ARCH_DEP(wfetch4)(effective_addr4 + 44, b4, regs);
-        regs->AR(r3) = op4alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 3 */
@@ -4335,7 +4051,12 @@ VADR op1addr,
     op4addr &= ADDRESS_MAXWRAP(regs);
     QW_CHECK(op4addr, regs);
 
-    ARCH_DEP(vfetchc) (op4, 16-1, op4addr, r3, regs);
+    PLO_OPERAND( op4alet, ARCH_DEP(vfetchc) (op4, 16-1, op4addr, r3, regs) );
+
+    /* All operands fetched, store them in the parameter list */
+    ARCH_DEP(wstorec) (op1, 16-1, effective_addr4 + 64, b4, regs );
+    ARCH_DEP(wstorec) (op2, 16-1, effective_addr4 + 80, b4, regs );
+    ARCH_DEP(wstorec) (op3, 16-1, effective_addr4 + 96, b4, regs );
     ARCH_DEP(wstorec) (op4, 16-1, effective_addr4 + 112, b4, regs );
 
     return 0;   /* note: this function does NOT set cc */
@@ -4368,6 +4089,10 @@ VADR op1addr,
 
     DW_CHECK(effective_addr4, regs);
 
+    /* Verify store access to the parameter list */
+    ARCH_DEP(validate_operand) (effective_addr4 + 64, b4, 128-1,
+        ACCTYPE_WRITE_SKP, regs);
+
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
     if(!REAL_MODE(&regs->psw) && ACCESS_REGISTER_MODE(&regs->psw))
@@ -4375,8 +4100,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op1alet = ARCH_DEP(wfetch4)(effective_addr4 + 32, b4, regs);
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 1 */
@@ -4384,8 +4107,7 @@ VADR op1addr,
     op1addr &= ADDRESS_MAXWRAP(regs);
     OW_CHECK(op1addr, regs);
 
-    ARCH_DEP(vfetchc) (op1, 32-1, op1addr, r3, regs);
-    ARCH_DEP(wstorec) (op1, 32-1, effective_addr4 + 64, b4, regs );
+    PLO_OPERAND( op1alet, ARCH_DEP(vfetchc) (op1, 32-1, op1addr, r3, regs) );
 
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -4394,8 +4116,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op2alet = ARCH_DEP(wfetch4)(effective_addr4 + 36, b4, regs);
-        regs->AR(r3) = op2alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 2 */
@@ -4403,8 +4123,7 @@ VADR op1addr,
     op2addr &= ADDRESS_MAXWRAP(regs);
     OW_CHECK(op2addr, regs);
 
-    ARCH_DEP(vfetchc) (op2, 32-1, op2addr, r3, regs);
-    ARCH_DEP(wstorec) (op2, 32-1, effective_addr4 + 96, b4, regs );
+    PLO_OPERAND( op2alet, ARCH_DEP(vfetchc) (op2, 32-1, op2addr, r3, regs) );
 
     /* When in ar mode, ar3 is used to access the
         operand. The alet is fetched from the pl */
@@ -4413,8 +4132,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op3alet = ARCH_DEP(wfetch4)(effective_addr4 + 40, b4, regs);
-        regs->AR(r3) = op3alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 3 */
@@ -4422,8 +4139,7 @@ VADR op1addr,
     op3addr &= ADDRESS_MAXWRAP(regs);
     OW_CHECK(op3addr, regs);
 
-    ARCH_DEP(vfetchc) (op3, 32-1, op3addr, r3, regs);
-    ARCH_DEP(wstorec) (op3, 32-1, effective_addr4 + 128, b4, regs );
+    PLO_OPERAND( op3alet, ARCH_DEP(vfetchc) (op3, 32-1, op3addr, r3, regs) );
 
     /* When in ar mode, ar3 is used to access the
         operand. The alet is fetched from the pl */
@@ -4432,8 +4148,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op4alet = ARCH_DEP(wfetch4)(effective_addr4 + 44, b4, regs);
-        regs->AR(r3) = op4alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 3 */
@@ -4441,7 +4155,12 @@ VADR op1addr,
     op4addr &= ADDRESS_MAXWRAP(regs);
     OW_CHECK(op4addr, regs);
 
-    ARCH_DEP(vfetchc) (op4, 32-1, op4addr, r3, regs);
+    PLO_OPERAND( op4alet, ARCH_DEP(vfetchc) (op4, 32-1, op4addr, r3, regs) );
+
+    /* All operands fetched, store them in the parameter list */
+    ARCH_DEP(wstorec) (op1, 32-1, effective_addr4 + 64, b4, regs );
+    ARCH_DEP(wstorec) (op2, 32-1, effective_addr4 + 96, b4, regs );
+    ARCH_DEP(wstorec) (op3, 32-1, effective_addr4 + 128, b4, regs );
     ARCH_DEP(wstorec) (op4, 32-1, effective_addr4 + 160, b4, regs );
 
     return 0;   /* note: this function does NOT set cc */
@@ -4471,8 +4190,6 @@ VADR op1addr;
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op1alet = ARCH_DEP(wfetch4)(effective_addr4 + 32, b4, regs);
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 1 */
@@ -4482,9 +4199,10 @@ VADR op1addr;
 
     /* Verify access to 1st operand                        */
     /* 1st-operand data value is stored at 1st operand     */
-    ARCH_DEP(validate_operand) (op1addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs);
+    PLO_OPERAND( op1alet,
+        ARCH_DEP(validate_operand) (op1addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs) );
     ARCH_DEP(vfetchc) (op1d, 32-1, effective_addr4 + 64, b4, regs );
-    ARCH_DEP(wstorec) (op1d, 32-1, op1addr, r3, regs);
+    PLO_OPERAND( op1alet, ARCH_DEP(wstorec) (op1d, 32-1, op1addr, r3, regs) );
 
     return 0;   /* note: this function does NOT set cc */
 }
@@ -4517,8 +4235,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op1alet = ARCH_DEP(wfetch4)(effective_addr4 + 32, b4, regs);
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 1 */
@@ -4527,10 +4243,9 @@ VADR op1addr,
     FW_CHECK(op1addr, regs);
 
     /* Verify access to 1st operand                        */
-    /* 1st-operand data value is stored at 1st operand     */
-    ARCH_DEP(validate_operand) (op1addr, r3, 4-1, ACCTYPE_WRITE_SKP, regs);
+    PLO_OPERAND( op1alet,
+        ARCH_DEP(validate_operand) (op1addr, r3, 4-1, ACCTYPE_WRITE_SKP, regs) );
     ARCH_DEP(vfetchc) (op1d, 4-1, effective_addr4 + 64, b4, regs );
-    ARCH_DEP(wstorec) (op1d, 4-1, op1addr, r3, regs);
 
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -4539,8 +4254,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op2alet = ARCH_DEP(wfetch4)(effective_addr4 + 36, b4, regs);
-        regs->AR(r3) = op2alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 2 */
@@ -4549,10 +4262,13 @@ VADR op1addr,
     FW_CHECK(op2addr, regs);
 
     /* Verify access to 2nd operand                        */
-    /* 2nd-operand data value is stored at 2nd operand     */
-    ARCH_DEP(validate_operand) (op2addr, r3, 4-1, ACCTYPE_WRITE_SKP, regs);
+    PLO_OPERAND( op2alet,
+        ARCH_DEP(validate_operand) (op2addr, r3, 4-1, ACCTYPE_WRITE_SKP, regs) );
     ARCH_DEP(vfetchc) (op2d, 4-1, effective_addr4 + 72, b4, regs );
-    ARCH_DEP(wstorec) (op2d, 4-1, op2addr, r3, regs);
+
+    /* All operands verified, store them */
+    PLO_OPERAND( op1alet, ARCH_DEP(wstorec) (op1d, 4-1, op1addr, r3, regs) );
+    PLO_OPERAND( op2alet, ARCH_DEP(wstorec) (op2d, 4-1, op2addr, r3, regs) );
 
     return 0;   /* note: this function does NOT set cc */
 }
@@ -4585,8 +4301,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op1alet = ARCH_DEP(wfetch4)(effective_addr4 + 32, b4, regs);
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 1 */
@@ -4595,10 +4309,9 @@ VADR op1addr,
     DW_CHECK(op1addr, regs);
 
     /* Verify access to 1st operand                        */
-    /* 1st-operand data value is stored at 1st operand     */
-    ARCH_DEP(validate_operand) (op1addr, r3, 8-1, ACCTYPE_WRITE_SKP, regs);
+    PLO_OPERAND( op1alet,
+        ARCH_DEP(validate_operand) (op1addr, r3, 8-1, ACCTYPE_WRITE_SKP, regs) );
     ARCH_DEP(vfetchc) (op1d, 8-1, effective_addr4 + 64, b4, regs );
-    ARCH_DEP(wstorec) (op1d, 8-1, op1addr, r3, regs);
 
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -4607,8 +4320,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op2alet = ARCH_DEP(wfetch4)(effective_addr4 + 36, b4, regs);
-        regs->AR(r3) = op2alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 2 */
@@ -4617,10 +4328,13 @@ VADR op1addr,
     DW_CHECK(op2addr, regs);
 
     /* Verify access to 2nd operand                        */
-    /* 2nd-operand data value is stored at 2nd operand     */
-    ARCH_DEP(validate_operand) (op2addr, r3, 8-1, ACCTYPE_WRITE_SKP, regs);
+    PLO_OPERAND( op2alet,
+        ARCH_DEP(validate_operand) (op2addr, r3, 8-1, ACCTYPE_WRITE_SKP, regs) );
     ARCH_DEP(vfetchc) (op2d, 8-1, effective_addr4 + 72, b4, regs );
-    ARCH_DEP(wstorec) (op2d, 8-1, op2addr, r3, regs);
+
+    /* All operands verified, store them */
+    PLO_OPERAND( op1alet, ARCH_DEP(wstorec) (op1d, 8-1, op1addr, r3, regs) );
+    PLO_OPERAND( op2alet, ARCH_DEP(wstorec) (op2d, 8-1, op2addr, r3, regs) );
 
     return 0;   /* note: this function does NOT set cc */
 }
@@ -4653,8 +4367,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op1alet = ARCH_DEP(wfetch4)(effective_addr4 + 32, b4, regs);
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 1 */
@@ -4663,10 +4375,9 @@ VADR op1addr,
     QW_CHECK(op1addr, regs);
 
     /* Verify access to 1st operand                        */
-    /* 1st-operand data value is stored at 1st operand     */
-    ARCH_DEP(validate_operand) (op1addr, r3, 16-1, ACCTYPE_WRITE_SKP, regs);
+    PLO_OPERAND( op1alet,
+        ARCH_DEP(validate_operand) (op1addr, r3, 16-1, ACCTYPE_WRITE_SKP, regs) );
     ARCH_DEP(vfetchc) (op1d, 16-1, effective_addr4 + 64, b4, regs );
-    ARCH_DEP(wstorec) (op1d, 16-1, op1addr, r3, regs);
 
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -4675,8 +4386,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op2alet = ARCH_DEP(wfetch4)(effective_addr4 + 36, b4, regs);
-        regs->AR(r3) = op2alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 2 */
@@ -4685,10 +4394,13 @@ VADR op1addr,
     QW_CHECK(op2addr, regs);
 
     /* Verify access to 2nd operand                        */
-    /* 2nd-operand data value is stored at 2nd operand     */
-    ARCH_DEP(validate_operand) (op2addr, r3, 16-1, ACCTYPE_WRITE_SKP, regs);
+    PLO_OPERAND( op2alet,
+        ARCH_DEP(validate_operand) (op2addr, r3, 16-1, ACCTYPE_WRITE_SKP, regs) );
     ARCH_DEP(vfetchc) (op2d, 16-1, effective_addr4 + 80, b4, regs );
-    ARCH_DEP(wstorec) (op2d, 16-1, op2addr, r3, regs);
+
+    /* All operands verified, store them */
+    PLO_OPERAND( op1alet, ARCH_DEP(wstorec) (op1d, 16-1, op1addr, r3, regs) );
+    PLO_OPERAND( op2alet, ARCH_DEP(wstorec) (op2d, 16-1, op2addr, r3, regs) );
 
     return 0;   /* note: this function does NOT set cc */
 }
@@ -4721,8 +4433,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op1alet = ARCH_DEP(wfetch4)(effective_addr4 + 32, b4, regs);
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 1 */
@@ -4731,10 +4441,9 @@ VADR op1addr,
     OW_CHECK(op1addr, regs);
 
     /* Verify access to 1st operand                        */
-    /* 1st-operand data value is stored at 1st operand     */
-    ARCH_DEP(validate_operand) (op1addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs);
+    PLO_OPERAND( op1alet,
+        ARCH_DEP(validate_operand) (op1addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs) );
     ARCH_DEP(vfetchc) (op1d, 32-1, effective_addr4 + 64, b4, regs );
-    ARCH_DEP(wstorec) (op1d, 32-1, op1addr, r3, regs);
 
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -4743,8 +4452,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op2alet = ARCH_DEP(wfetch4)(effective_addr4 + 36, b4, regs);
-        regs->AR(r3) = op2alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 2 */
@@ -4753,10 +4460,13 @@ VADR op1addr,
     OW_CHECK(op2addr, regs);
 
     /* Verify access to 2nd operand                        */
-    /* 2nd-operand data value is stored at 2nd operand     */
-    ARCH_DEP(validate_operand) (op2addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs);
+    PLO_OPERAND( op2alet,
+        ARCH_DEP(validate_operand) (op2addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs) );
     ARCH_DEP(vfetchc) (op2d, 32-1, effective_addr4 + 96, b4, regs );
-    ARCH_DEP(wstorec) (op2d, 32-1, op2addr, r3, regs);
+
+    /* All operands verified, store them */
+    PLO_OPERAND( op1alet, ARCH_DEP(wstorec) (op1d, 32-1, op1addr, r3, regs) );
+    PLO_OPERAND( op2alet, ARCH_DEP(wstorec) (op2d, 32-1, op2addr, r3, regs) );
 
     return 0;   /* note: this function does NOT set cc */
 }
@@ -4792,8 +4502,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op1alet = ARCH_DEP(wfetch4)(effective_addr4 + 32, b4, regs);
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 1 */
@@ -4802,10 +4510,9 @@ VADR op1addr,
     FW_CHECK(op1addr, regs);
 
     /* Verify access to 1st operand                        */
-    /* 1st-operand data value is stored at 1st operand     */
-    ARCH_DEP(validate_operand) (op1addr, r3, 4-1, ACCTYPE_WRITE_SKP, regs);
+    PLO_OPERAND( op1alet,
+        ARCH_DEP(validate_operand) (op1addr, r3, 4-1, ACCTYPE_WRITE_SKP, regs) );
     ARCH_DEP(vfetchc) (op1d, 4-1, effective_addr4 + 64, b4, regs );
-    ARCH_DEP(wstorec) (op1d, 4-1, op1addr, r3, regs);
 
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -4814,8 +4521,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op2alet = ARCH_DEP(wfetch4)(effective_addr4 + 36, b4, regs);
-        regs->AR(r3) = op2alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 2 */
@@ -4824,10 +4529,9 @@ VADR op1addr,
     FW_CHECK(op2addr, regs);
 
     /* Verify access to 2nd operand                        */
-    /* 2nd-operand data value is stored at 2nd operand     */
-    ARCH_DEP(validate_operand) (op2addr, r3, 4-1, ACCTYPE_WRITE_SKP, regs);
+    PLO_OPERAND( op2alet,
+        ARCH_DEP(validate_operand) (op2addr, r3, 4-1, ACCTYPE_WRITE_SKP, regs) );
     ARCH_DEP(vfetchc) (op2d, 4-1, effective_addr4 + 72, b4, regs );
-    ARCH_DEP(wstorec) (op2d, 4-1, op2addr, r3, regs);
 
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -4836,8 +4540,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op3alet = ARCH_DEP(wfetch4)(effective_addr4 + 40, b4, regs);
-        regs->AR(r3) = op3alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 3 */
@@ -4846,10 +4548,14 @@ VADR op1addr,
     FW_CHECK(op3addr, regs);
 
     /* Verify access to 3rd operand                        */
-    /* 3rd-operand data value is stored at 3rd operand     */
-    ARCH_DEP(validate_operand) (op3addr, r3, 4-1, ACCTYPE_WRITE_SKP, regs);
+    PLO_OPERAND( op3alet,
+        ARCH_DEP(validate_operand) (op3addr, r3, 4-1, ACCTYPE_WRITE_SKP, regs) );
     ARCH_DEP(vfetchc) (op3d, 4-1, effective_addr4 + 80, b4, regs );
-    ARCH_DEP(wstorec) (op3d, 4-1, op3addr, r3, regs);
+
+    /* All operands verified, store them */
+    PLO_OPERAND( op1alet, ARCH_DEP(wstorec) (op1d, 4-1, op1addr, r3, regs) );
+    PLO_OPERAND( op2alet, ARCH_DEP(wstorec) (op2d, 4-1, op2addr, r3, regs) );
+    PLO_OPERAND( op3alet, ARCH_DEP(wstorec) (op3d, 4-1, op3addr, r3, regs) );
 
     return 0;   /* note: this function does NOT set cc */
 }
@@ -4885,8 +4591,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op1alet = ARCH_DEP(wfetch4)(effective_addr4 + 32, b4, regs);
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 1 */
@@ -4895,10 +4599,9 @@ VADR op1addr,
     DW_CHECK(op1addr, regs);
 
     /* Verify access to 1st operand                        */
-    /* 1st-operand data value is stored at 1st operand     */
-    ARCH_DEP(validate_operand) (op1addr, r3, 8-1, ACCTYPE_WRITE_SKP, regs);
+    PLO_OPERAND( op1alet,
+        ARCH_DEP(validate_operand) (op1addr, r3, 8-1, ACCTYPE_WRITE_SKP, regs) );
     ARCH_DEP(vfetchc) (op1d, 8-1, effective_addr4 + 64, b4, regs );
-    ARCH_DEP(wstorec) (op1d, 8-1, op1addr, r3, regs);
 
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -4907,8 +4610,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op2alet = ARCH_DEP(wfetch4)(effective_addr4 + 36, b4, regs);
-        regs->AR(r3) = op2alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 2 */
@@ -4917,10 +4618,9 @@ VADR op1addr,
     DW_CHECK(op2addr, regs);
 
     /* Verify access to 2nd operand                        */
-    /* 2nd-operand data value is stored at 2nd operand     */
-    ARCH_DEP(validate_operand) (op2addr, r3, 8-1, ACCTYPE_WRITE_SKP, regs);
+    PLO_OPERAND( op2alet,
+        ARCH_DEP(validate_operand) (op2addr, r3, 8-1, ACCTYPE_WRITE_SKP, regs) );
     ARCH_DEP(vfetchc) (op2d, 8-1, effective_addr4 + 72, b4, regs );
-    ARCH_DEP(wstorec) (op2d, 8-1, op2addr, r3, regs);
 
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -4929,8 +4629,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op3alet = ARCH_DEP(wfetch4)(effective_addr4 + 40, b4, regs);
-        regs->AR(r3) = op3alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 2 */
@@ -4939,10 +4637,14 @@ VADR op1addr,
     DW_CHECK(op3addr, regs);
 
     /* Verify access to 3rd operand                               */
-    /* 3rd-operand replacement value is stored at 3rd operand     */
-    ARCH_DEP(validate_operand) (op3addr, r3, 8-1, ACCTYPE_WRITE_SKP, regs);
+    PLO_OPERAND( op3alet,
+        ARCH_DEP(validate_operand) (op3addr, r3, 8-1, ACCTYPE_WRITE_SKP, regs) );
     ARCH_DEP(vfetchc) (op3d, 8-1, effective_addr4 + 80, b4, regs );
-    ARCH_DEP(wstorec) (op3d, 8-1, op3addr, r3, regs);
+
+    /* All operands verified, store them */
+    PLO_OPERAND( op1alet, ARCH_DEP(wstorec) (op1d, 8-1, op1addr, r3, regs) );
+    PLO_OPERAND( op2alet, ARCH_DEP(wstorec) (op2d, 8-1, op2addr, r3, regs) );
+    PLO_OPERAND( op3alet, ARCH_DEP(wstorec) (op3d, 8-1, op3addr, r3, regs) );
 
     return 0;   /* note: this function does NOT set cc */
 }
@@ -4978,8 +4680,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op1alet = ARCH_DEP(wfetch4)(effective_addr4 + 32, b4, regs);
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 1 */
@@ -4988,10 +4688,9 @@ VADR op1addr,
     QW_CHECK(op1addr, regs);
 
     /* Verify access to 1st operand                        */
-    /* 1st-operand data value is stored at 1st operand     */
-    ARCH_DEP(validate_operand) (op1addr, r3, 16-1, ACCTYPE_WRITE_SKP, regs);
+    PLO_OPERAND( op1alet,
+        ARCH_DEP(validate_operand) (op1addr, r3, 16-1, ACCTYPE_WRITE_SKP, regs) );
     ARCH_DEP(vfetchc) (op1d, 16-1, effective_addr4 + 64, b4, regs );
-    ARCH_DEP(wstorec) (op1d, 16-1, op1addr, r3, regs);
 
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -5000,8 +4699,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op2alet = ARCH_DEP(wfetch4)(effective_addr4 + 36, b4, regs);
-        regs->AR(r3) = op2alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 2 */
@@ -5010,10 +4707,9 @@ VADR op1addr,
     QW_CHECK(op2addr, regs);
 
     /* Verify access to 2nd operand                        */
-    /* 2nd-operand data value is stored at 2nd operand     */
-    ARCH_DEP(validate_operand) (op2addr, r3, 16-1, ACCTYPE_WRITE_SKP, regs);
+    PLO_OPERAND( op2alet,
+        ARCH_DEP(validate_operand) (op2addr, r3, 16-1, ACCTYPE_WRITE_SKP, regs) );
     ARCH_DEP(vfetchc) (op2d, 16-1, effective_addr4 + 80, b4, regs );
-    ARCH_DEP(wstorec) (op2d, 16-1, op2addr, r3, regs);
 
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -5022,8 +4718,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op3alet = ARCH_DEP(wfetch4)(effective_addr4 + 40, b4, regs);
-        regs->AR(r3) = op3alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 3 */
@@ -5032,10 +4726,14 @@ VADR op1addr,
     QW_CHECK(op3addr, regs);
 
     /* Verify access to 3rd operand                        */
-    /* 3rd-operand data value is stored at 3rd operand     */
-    ARCH_DEP(validate_operand) (op3addr, r3, 16-1, ACCTYPE_WRITE_SKP, regs);
+    PLO_OPERAND( op3alet,
+        ARCH_DEP(validate_operand) (op3addr, r3, 16-1, ACCTYPE_WRITE_SKP, regs) );
     ARCH_DEP(vfetchc) (op3d, 16-1, effective_addr4 + 96, b4, regs );
-    ARCH_DEP(wstorec) (op3d, 16-1, op3addr, r3, regs);
+
+    /* All operands verified, store them */
+    PLO_OPERAND( op1alet, ARCH_DEP(wstorec) (op1d, 16-1, op1addr, r3, regs) );
+    PLO_OPERAND( op2alet, ARCH_DEP(wstorec) (op2d, 16-1, op2addr, r3, regs) );
+    PLO_OPERAND( op3alet, ARCH_DEP(wstorec) (op3d, 16-1, op3addr, r3, regs) );
 
     return 0;   /* note: this function does NOT set cc */
 }
@@ -5071,8 +4769,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op1alet = ARCH_DEP(wfetch4)(effective_addr4 + 32, b4, regs);
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 1 */
@@ -5081,10 +4777,9 @@ VADR op1addr,
     OW_CHECK(op1addr, regs);
 
     /* Verify access to 1st operand                        */
-    /* 1st-operand data value is stored at 1st operand     */
-    ARCH_DEP(validate_operand) (op1addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs);
+    PLO_OPERAND( op1alet,
+        ARCH_DEP(validate_operand) (op1addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs) );
     ARCH_DEP(vfetchc) (op1d, 32-1, effective_addr4 + 64, b4, regs );
-    ARCH_DEP(wstorec) (op1d, 32-1, op1addr, r3, regs);
 
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -5093,8 +4788,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op2alet = ARCH_DEP(wfetch4)(effective_addr4 + 36, b4, regs);
-        regs->AR(r3) = op2alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 2 */
@@ -5103,10 +4796,9 @@ VADR op1addr,
     OW_CHECK(op2addr, regs);
 
     /* Verify access to 2nd operand                        */
-    /* 2nd-operand data value is stored at 2nd operand     */
-    ARCH_DEP(validate_operand) (op2addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs);
+    PLO_OPERAND( op2alet,
+        ARCH_DEP(validate_operand) (op2addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs) );
     ARCH_DEP(vfetchc) (op2d, 32-1, effective_addr4 + 96, b4, regs );
-    ARCH_DEP(wstorec) (op2d, 32-1, op2addr, r3, regs);
 
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -5115,8 +4807,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op3alet = ARCH_DEP(wfetch4)(effective_addr4 + 40, b4, regs);
-        regs->AR(r3) = op3alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 3 */
@@ -5125,10 +4815,14 @@ VADR op1addr,
     OW_CHECK(op3addr, regs);
 
     /* Verify access to 3rd operand                        */
-    /* 3rd-operand data value is stored at 3rd operand     */
-    ARCH_DEP(validate_operand) (op3addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs);
+    PLO_OPERAND( op3alet,
+        ARCH_DEP(validate_operand) (op3addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs) );
     ARCH_DEP(vfetchc) (op3d, 32-1, effective_addr4 + 128, b4, regs );
-    ARCH_DEP(wstorec) (op3d, 32-1, op3addr, r3, regs);
+
+    /* All operands verified, store them */
+    PLO_OPERAND( op1alet, ARCH_DEP(wstorec) (op1d, 32-1, op1addr, r3, regs) );
+    PLO_OPERAND( op2alet, ARCH_DEP(wstorec) (op2d, 32-1, op2addr, r3, regs) );
+    PLO_OPERAND( op3alet, ARCH_DEP(wstorec) (op3d, 32-1, op3addr, r3, regs) );
 
     return 0;   /* note: this function does NOT set cc */
 }
@@ -5168,8 +4862,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op1alet = ARCH_DEP(wfetch4)(effective_addr4 + 32, b4, regs);
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 1 */
@@ -5178,10 +4870,9 @@ VADR op1addr,
     FW_CHECK(op1addr, regs);
 
     /* Verify access to 1st operand                        */
-    /* 1st-operand data value is stored at 1st operand     */
-    ARCH_DEP(validate_operand) (op1addr, r3, 4-1, ACCTYPE_WRITE_SKP, regs);
+    PLO_OPERAND( op1alet,
+        ARCH_DEP(validate_operand) (op1addr, r3, 4-1, ACCTYPE_WRITE_SKP, regs) );
     ARCH_DEP(vfetchc) (op1d, 4-1, effective_addr4 + 64, b4, regs );
-    ARCH_DEP(wstorec) (op1d, 4-1, op1addr, r3, regs);
 
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -5190,8 +4881,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op2alet = ARCH_DEP(wfetch4)(effective_addr4 + 36, b4, regs);
-        regs->AR(r3) = op2alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 2 */
@@ -5200,10 +4889,9 @@ VADR op1addr,
     FW_CHECK(op2addr, regs);
 
     /* Verify access to 2nd operand                        */
-    /* 2nd-operand data value is stored at 2nd operand     */
-    ARCH_DEP(validate_operand) (op2addr, r3, 4-1, ACCTYPE_WRITE_SKP, regs);
+    PLO_OPERAND( op2alet,
+        ARCH_DEP(validate_operand) (op2addr, r3, 4-1, ACCTYPE_WRITE_SKP, regs) );
     ARCH_DEP(vfetchc) (op2d, 4-1, effective_addr4 + 72, b4, regs );
-    ARCH_DEP(wstorec) (op2d, 4-1, op2addr, r3, regs);
 
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -5212,8 +4900,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op3alet = ARCH_DEP(wfetch4)(effective_addr4 + 40, b4, regs);
-        regs->AR(r3) = op3alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 3 */
@@ -5222,10 +4908,9 @@ VADR op1addr,
     FW_CHECK(op3addr, regs);
 
     /* Verify access to 3rd operand                        */
-    /* 3rd-operand data value is stored at 3rd operand     */
-    ARCH_DEP(validate_operand) (op3addr, r3, 4-1, ACCTYPE_WRITE_SKP, regs);
+    PLO_OPERAND( op3alet,
+        ARCH_DEP(validate_operand) (op3addr, r3, 4-1, ACCTYPE_WRITE_SKP, regs) );
     ARCH_DEP(vfetchc) (op3d, 4-1, effective_addr4 + 80, b4, regs );
-    ARCH_DEP(wstorec) (op3d, 4-1, op3addr, r3, regs);
 
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -5234,8 +4919,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op4alet = ARCH_DEP(wfetch4)(effective_addr4 + 44, b4, regs);
-        regs->AR(r3) = op4alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 4 */
@@ -5244,10 +4927,15 @@ VADR op1addr,
     FW_CHECK(op4addr, regs);
 
     /* Verify access to 4th operand                        */
-    /* 4th-operand data value is stored at 4th operand     */
-    ARCH_DEP(validate_operand) (op4addr, r3, 4-1, ACCTYPE_WRITE_SKP, regs);
+    PLO_OPERAND( op4alet,
+        ARCH_DEP(validate_operand) (op4addr, r3, 4-1, ACCTYPE_WRITE_SKP, regs) );
     ARCH_DEP(vfetchc) (op4d, 4-1, effective_addr4 + 88, b4, regs );
-    ARCH_DEP(wstorec) (op4d, 4-1, op4addr, r3, regs);
+
+    /* All operands verified, store them */
+    PLO_OPERAND( op1alet, ARCH_DEP(wstorec) (op1d, 4-1, op1addr, r3, regs) );
+    PLO_OPERAND( op2alet, ARCH_DEP(wstorec) (op2d, 4-1, op2addr, r3, regs) );
+    PLO_OPERAND( op3alet, ARCH_DEP(wstorec) (op3d, 4-1, op3addr, r3, regs) );
+    PLO_OPERAND( op4alet, ARCH_DEP(wstorec) (op4d, 4-1, op4addr, r3, regs) );
 
     return 0;   /* note: this function does NOT set cc */
 }
@@ -5286,8 +4974,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op1alet = ARCH_DEP(wfetch4)(effective_addr4 + 32, b4, regs);
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 1 */
@@ -5296,10 +4982,9 @@ VADR op1addr,
     DW_CHECK(op1addr, regs);
 
     /* Verify access to 1st operand                        */
-    /* 1st-operand data value is stored at 1st operand     */
-    ARCH_DEP(validate_operand) (op1addr, r3, 8-1, ACCTYPE_WRITE_SKP, regs);
+    PLO_OPERAND( op1alet,
+        ARCH_DEP(validate_operand) (op1addr, r3, 8-1, ACCTYPE_WRITE_SKP, regs) );
     ARCH_DEP(vfetchc) (op1d, 8-1, effective_addr4 + 64, b4, regs );
-    ARCH_DEP(wstorec) (op1d, 8-1, op1addr, r3, regs);
 
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -5308,8 +4993,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op2alet = ARCH_DEP(wfetch4)(effective_addr4 + 36, b4, regs);
-        regs->AR(r3) = op2alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 2 */
@@ -5318,10 +5001,9 @@ VADR op1addr,
     DW_CHECK(op2addr, regs);
 
     /* Verify access to 2nd operand                        */
-    /* 2nd-operand data value is stored at 2nd operand     */
-    ARCH_DEP(validate_operand) (op2addr, r3, 8-1, ACCTYPE_WRITE_SKP, regs);
+    PLO_OPERAND( op2alet,
+        ARCH_DEP(validate_operand) (op2addr, r3, 8-1, ACCTYPE_WRITE_SKP, regs) );
     ARCH_DEP(vfetchc) (op2d, 8-1, effective_addr4 + 72, b4, regs );
-    ARCH_DEP(wstorec) (op2d, 8-1, op2addr, r3, regs);
 
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -5330,8 +5012,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op3alet = ARCH_DEP(wfetch4)(effective_addr4 + 40, b4, regs);
-        regs->AR(r3) = op3alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 3 */
@@ -5340,10 +5020,9 @@ VADR op1addr,
     DW_CHECK(op3addr, regs);
 
     /* Verify access to 3rd operand                        */
-    /* 3rd-operand data value is stored at 3rd operand     */
-    ARCH_DEP(validate_operand) (op3addr, r3, 8-1, ACCTYPE_WRITE_SKP, regs);
+    PLO_OPERAND( op3alet,
+        ARCH_DEP(validate_operand) (op3addr, r3, 8-1, ACCTYPE_WRITE_SKP, regs) );
     ARCH_DEP(vfetchc) (op3d, 8-1, effective_addr4 + 80, b4, regs );
-    ARCH_DEP(wstorec) (op3d, 8-1, op3addr, r3, regs);
 
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -5352,8 +5031,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op4alet = ARCH_DEP(wfetch4)(effective_addr4 + 44, b4, regs);
-        regs->AR(r3) = op4alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 4 */
@@ -5362,10 +5039,15 @@ VADR op1addr,
     DW_CHECK(op4addr, regs);
 
     /* Verify access to 4th operand                        */
-    /* 4th-operand data value is stored at 4th operand     */
-    ARCH_DEP(validate_operand) (op4addr, r3, 8-1, ACCTYPE_WRITE_SKP, regs);
+    PLO_OPERAND( op4alet,
+        ARCH_DEP(validate_operand) (op4addr, r3, 8-1, ACCTYPE_WRITE_SKP, regs) );
     ARCH_DEP(vfetchc) (op4d, 8-1, effective_addr4 + 88, b4, regs );
-    ARCH_DEP(wstorec) (op4d, 8-1, op4addr, r3, regs);
+
+    /* All operands verified, store them */
+    PLO_OPERAND( op1alet, ARCH_DEP(wstorec) (op1d, 8-1, op1addr, r3, regs) );
+    PLO_OPERAND( op2alet, ARCH_DEP(wstorec) (op2d, 8-1, op2addr, r3, regs) );
+    PLO_OPERAND( op3alet, ARCH_DEP(wstorec) (op3d, 8-1, op3addr, r3, regs) );
+    PLO_OPERAND( op4alet, ARCH_DEP(wstorec) (op4d, 8-1, op4addr, r3, regs) );
 
     return 0;   /* note: this function does NOT set cc */
 }
@@ -5404,8 +5086,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op1alet = ARCH_DEP(wfetch4)(effective_addr4 + 32, b4, regs);
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 1 */
@@ -5414,10 +5094,9 @@ VADR op1addr,
     QW_CHECK(op1addr, regs);
 
     /* Verify access to 1st operand                        */
-    /* 1st-operand data value is stored at 1st operand     */
-    ARCH_DEP(validate_operand) (op1addr, r3, 16-1, ACCTYPE_WRITE_SKP, regs);
+    PLO_OPERAND( op1alet,
+        ARCH_DEP(validate_operand) (op1addr, r3, 16-1, ACCTYPE_WRITE_SKP, regs) );
     ARCH_DEP(vfetchc) (op1d, 16-1, effective_addr4 + 64, b4, regs );
-    ARCH_DEP(wstorec) (op1d, 16-1, op1addr, r3, regs);
 
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -5426,8 +5105,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op2alet = ARCH_DEP(wfetch4)(effective_addr4 + 36, b4, regs);
-        regs->AR(r3) = op2alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 2 */
@@ -5436,10 +5113,9 @@ VADR op1addr,
     QW_CHECK(op2addr, regs);
 
     /* Verify access to 2nd operand                        */
-    /* 2nd-operand data value is stored at 2nd operand     */
-    ARCH_DEP(validate_operand) (op2addr, r3, 16-1, ACCTYPE_WRITE_SKP, regs);
+    PLO_OPERAND( op2alet,
+        ARCH_DEP(validate_operand) (op2addr, r3, 16-1, ACCTYPE_WRITE_SKP, regs) );
     ARCH_DEP(vfetchc) (op2d, 16-1, effective_addr4 + 80, b4, regs );
-    ARCH_DEP(wstorec) (op2d, 16-1, op2addr, r3, regs);
 
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -5448,8 +5124,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op3alet = ARCH_DEP(wfetch4)(effective_addr4 + 40, b4, regs);
-        regs->AR(r3) = op3alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 3 */
@@ -5458,10 +5132,9 @@ VADR op1addr,
     QW_CHECK(op3addr, regs);
 
     /* Verify access to 3rd operand                        */
-    /* 3rd-operand data value is stored at 3rd operand     */
-    ARCH_DEP(validate_operand) (op3addr, r3, 16-1, ACCTYPE_WRITE_SKP, regs);
+    PLO_OPERAND( op3alet,
+        ARCH_DEP(validate_operand) (op3addr, r3, 16-1, ACCTYPE_WRITE_SKP, regs) );
     ARCH_DEP(vfetchc) (op3d, 16-1, effective_addr4 + 96, b4, regs );
-    ARCH_DEP(wstorec) (op3d, 16-1, op3addr, r3, regs);
 
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -5470,8 +5143,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op4alet = ARCH_DEP(wfetch4)(effective_addr4 + 44, b4, regs);
-        regs->AR(r3) = op4alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 4 */
@@ -5480,10 +5151,15 @@ VADR op1addr,
     QW_CHECK(op4addr, regs);
 
     /* Verify access to 4th operand                        */
-    /* 4th-operand data value is stored at 4th operand     */
-    ARCH_DEP(validate_operand) (op4addr, r3, 16-1, ACCTYPE_WRITE_SKP, regs);
+    PLO_OPERAND( op4alet,
+        ARCH_DEP(validate_operand) (op4addr, r3, 16-1, ACCTYPE_WRITE_SKP, regs) );
     ARCH_DEP(vfetchc) (op4d, 16-1, effective_addr4 + 112, b4, regs );
-    ARCH_DEP(wstorec) (op4d, 16-1, op4addr, r3, regs);
+
+    /* All operands verified, store them */
+    PLO_OPERAND( op1alet, ARCH_DEP(wstorec) (op1d, 16-1, op1addr, r3, regs) );
+    PLO_OPERAND( op2alet, ARCH_DEP(wstorec) (op2d, 16-1, op2addr, r3, regs) );
+    PLO_OPERAND( op3alet, ARCH_DEP(wstorec) (op3d, 16-1, op3addr, r3, regs) );
+    PLO_OPERAND( op4alet, ARCH_DEP(wstorec) (op4d, 16-1, op4addr, r3, regs) );
 
     return 0;   /* note: this function does NOT set cc */
 }
@@ -5522,8 +5198,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op1alet = ARCH_DEP(wfetch4)(effective_addr4 + 32, b4, regs);
-        regs->AR(r3) = op1alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 1 */
@@ -5532,10 +5206,9 @@ VADR op1addr,
     OW_CHECK(op1addr, regs);
 
     /* Verify access to 1st operand                         */
-    /* 1st-operand datat value is stored at 1st operand     */
-    ARCH_DEP(validate_operand) (op1addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs);
+    PLO_OPERAND( op1alet,
+        ARCH_DEP(validate_operand) (op1addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs) );
     ARCH_DEP(vfetchc) (op1d, 32-1, effective_addr4 + 64, b4, regs );
-    ARCH_DEP(wstorec) (op1d, 32-1, op1addr, r3, regs);
 
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -5544,8 +5217,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op2alet = ARCH_DEP(wfetch4)(effective_addr4 + 36, b4, regs);
-        regs->AR(r3) = op2alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 2 */
@@ -5554,10 +5225,9 @@ VADR op1addr,
     OW_CHECK(op2addr, regs);
 
     /* Verify access to 2nd operand                        */
-    /* 2nd-operand data value is stored at 2nd operand     */
-    ARCH_DEP(validate_operand) (op2addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs);
+    PLO_OPERAND( op2alet,
+        ARCH_DEP(validate_operand) (op2addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs) );
     ARCH_DEP(vfetchc) (op2d, 32-1, effective_addr4 + 96, b4, regs );
-    ARCH_DEP(wstorec) (op2d, 32-1, op2addr, r3, regs);
 
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -5566,8 +5236,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op3alet = ARCH_DEP(wfetch4)(effective_addr4 + 40, b4, regs);
-        regs->AR(r3) = op3alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 3 */
@@ -5576,10 +5244,9 @@ VADR op1addr,
     OW_CHECK(op3addr, regs);
 
     /* Verify access to 3rd operand                        */
-    /* 3rd-operand data value is stored at 3rd operand     */
-    ARCH_DEP(validate_operand) (op3addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs);
+    PLO_OPERAND( op3alet,
+        ARCH_DEP(validate_operand) (op3addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs) );
     ARCH_DEP(vfetchc) (op3d, 32-1, effective_addr4 + 128, b4, regs );
-    ARCH_DEP(wstorec) (op3d, 32-1, op3addr, r3, regs);
 
     /* When in ar mode, ar3 is used to access the
            operand. The alet is fetched from the pl */
@@ -5588,8 +5255,6 @@ VADR op1addr,
         if(r3 == 0)
             ARCH_DEP(program_interrupt)(regs, PGM_SPECIFICATION_EXCEPTION);
         op4alet = ARCH_DEP(wfetch4)(effective_addr4 + 44, b4, regs);
-        regs->AR(r3) = op4alet;
-        SET_AEA_AR(regs, r3);
     }
 
     /* Load address of operand 4 */
@@ -5598,10 +5263,15 @@ VADR op1addr,
     OW_CHECK(op4addr, regs);
 
     /* Verify access to 4th operand                        */
-    /* 4th-operand data value is stored at 4th operand     */
-    ARCH_DEP(validate_operand) (op4addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs);
+    PLO_OPERAND( op4alet,
+        ARCH_DEP(validate_operand) (op4addr, r3, 32-1, ACCTYPE_WRITE_SKP, regs) );
     ARCH_DEP(vfetchc) (op4d, 32-1, effective_addr4 + 160, b4, regs );
-    ARCH_DEP(wstorec) (op4d, 32-1, op4addr, r3, regs);
+
+    /* All operands verified, store them */
+    PLO_OPERAND( op1alet, ARCH_DEP(wstorec) (op1d, 32-1, op1addr, r3, regs) );
+    PLO_OPERAND( op2alet, ARCH_DEP(wstorec) (op2d, 32-1, op2addr, r3, regs) );
+    PLO_OPERAND( op3alet, ARCH_DEP(wstorec) (op3d, 32-1, op3addr, r3, regs) );
+    PLO_OPERAND( op4alet, ARCH_DEP(wstorec) (op4d, 32-1, op4addr, r3, regs) );
 
     return 0;   /* note: this function does NOT set cc */
 }

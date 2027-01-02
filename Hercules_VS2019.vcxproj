@@ -960,6 +960,7 @@
     <None Include="tests\cmd-rv-4K-64.subxxx" />
     <None Include="tests\cmd-rv.xxx" />
     <None Include="tests\cr.tst" />
+    <None Include="tests\decimal.tst" />
     <None Include="tests\CU12-01-xpage.asm" />
     <None Include="tests\CU12-01-xpage.core" />
     <None Include="tests\CU12-01-xpage.list" />
@@ -1040,6 +1041,7 @@
     <None Include="tests\dummy.subtst" />
     <None Include="tests\hetbsf-bzip2.het" />
     <None Include="tests\hetbsf.het" />
+    <None Include="tests\halt-subchannel.tst" />
     <None Include="tests\hetbsf.tst" />
     <None Include="tests\ifelse.tst" />
     <None Include="tests\ilc.assemble" />
@@ -1052,6 +1054,7 @@
     <None Include="tests\kimd-hw.tst" />
     <None Include="tests\klmd-hw.tst" />
     <None Include="tests\km-hw.tst" />
+    <None Include="tests\aeslong.tst" />
     <None Include="tests\kma.tst" />
     <None Include="tests\kmac-hw.tst" />
     <None Include="tests\kmc-hw.tst" />
@@ -1103,6 +1106,7 @@
     <None Include="tests\pfpo.core" />
     <None Include="tests\pfpo.list" />
     <None Include="tests\PFPO.pdf" />
+    <None Include="tests\pfpo-conv.tst" />
     <None Include="tests\pfpo.tst" />
     <None Include="tests\plo-01-extension.asm" />
     <None Include="tests\plo-01-extension.core" />
@@ -1114,6 +1118,7 @@
     <None Include="tests\plo-02-extension-armode.list" />
     <None Include="tests\plo-02-extension-armode.pdf" />
     <None Include="tests\plo-02-extension-armode.tst" />
+    <None Include="tests\plo-03-faults.tst" />
     <None Include="tests\pr.subtst" />
     <None Include="tests\pr.tst" />
     <None Include="tests\privop.asm" />
@@ -1251,7 +1256,9 @@
     <None Include="tests\tapebsf.subtst" />
     <None Include="tests\tests.conf" />
     <None Include="tests\text2tst.rexx" />
+    <None Include="tests\tpei.tst" />
     <None Include="tests\timeout.tst" />
+    <None Include="tests\trap-01-basic.tst" />
     <None Include="tests\wild.assemble" />
     <None Include="tests\wild.listing" />
     <None Include="tests\wild.tst" />

@@ -1978,6 +1978,18 @@
 
 #endif /* defined( _FEATURE_073_TRANSACT_EXEC_FACILITY ) */
 
+#define syncspin_cmd_desc       "Display or set how long CPUs spin to synchronize"
+#define syncspin_cmd_help       \
+                                \
+  "Format: \"syncspin [n]\" where n is from 0 to "QSTR( MAX_SYNC_SPINS )".\n"          \
+  "\n"                                                                          \
+  "Instructions such as IPTE, IDTE and SSKE must wait until every other\n"      \
+  "CPU has stopped accessing storage. n specifies how many times to check\n"    \
+  "for that before going to sleep, which takes much longer.\n"                  \
+  "\n"                                                                          \
+  "The default is "QSTR( DEF_SYNC_SPINS )". 0 means always sleep. Large values waste host CPU\n"     \
+  "time when there are more emulated CPUs than host CPUs.\n"
+
 #define timerint_cmd_desc       "Display or set timers update interval"
 #define timerint_cmd_help       \
                                 \
@@ -2202,6 +2214,7 @@ COMMAND( "script",                  script_cmd,             SYSCMDNOPER,        
 COMMAND( "sh",                      sh_cmd,                 SYSCMDNOPER,        sh_cmd_desc,            sh_cmd_help         )
 COMMAND( "suspend",                 suspend_cmd,            SYSCMDNOPER,        suspend_cmd_desc,       NULL                )
 COMMAND( "symptom",                 traceopt_cmd,           SYSCMDNOPER,        symptom_cmd_desc,       NULL                )
+COMMAND( "syncspin",                syncspin_cmd,           SYSCMDNOPER,        syncspin_cmd_desc,      syncspin_cmd_help   )
 
 COMMAND( "tf",                      tf_cmd,                 SYSCMDNOPER,        tf_cmd_desc,            tf_cmd_help         )
 COMMAND( "t-",                      trace_cmd,              SYSCMDNOPER,        tminus_cmd_desc,        NULL                )

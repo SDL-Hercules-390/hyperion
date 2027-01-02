@@ -1107,7 +1107,7 @@ int      numconfdev=0;
             if (dev == NULL)
             {
                 if (numconfdev == 0) numconfdev = 1;
-                if (attach_device (lcss, devnum, buf, devargc, devargv, numconfdev))
+                if (attach_device (lcss, devnum, buf, devargc, devargv, numconfdev, 0))
                 {
                     // "SR: %04X: device initialization failed"
                     WRMSG(HHC02015, "E", devnum);

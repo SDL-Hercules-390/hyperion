@@ -2861,6 +2861,7 @@ int  ARCH_DEP( program_return_unstack ) (REGS *regs, RADR *lsedap, int *rc);
 
 /* Functions in module trace.c */
 CREG  ARCH_DEP( trace_br ) (int amode, VADR ia, REGS *regs);
+void  ARCH_DEP( trace_br_check ) (REGS *regs);
 
 #if defined( _FEATURE_ZSIE )
 U32  s390_trace_br (int amode, U32 ia, REGS *regs);
@@ -3861,6 +3862,10 @@ DEF_INST(vector_nand);
 DEF_INST(vector_or_with_complement);
 DEF_INST(vector_fp_maximum);
 DEF_INST(vector_fp_minimum);
+#endif
+
+#if defined( FEATURE_144_TEST_PEND_EXTERNAL_FACILITY )
+DEF_INST( test_pending_external_interruption );
 #endif
 
 #if defined( FEATURE_145_INS_REF_BITS_MULT_FACILITY )

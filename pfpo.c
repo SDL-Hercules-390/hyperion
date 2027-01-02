@@ -12,7 +12,13 @@
 
 /*-------------------------------------------------------------------*/
 /* This module implements the Perform Floating Point Operation       */
-/* instruction described in the manual SA22-7832-05.                 */
+/* instruction described in the manual SA22-7832-12.                 */
+/*                                                                   */
+/* The conversions are exact until the one and only rounding: the    */
+/* source is decoded to an integer times a power of its radix, the   */
+/* quotient of two big integers gives some more digits than the      */
+/* target can hold, and the digits that do not fit are dropped one   */
+/* by one, with a note of what was lost.                             */
 /*-------------------------------------------------------------------*/
 
 #include "hstdinc.h"
@@ -23,21 +29,16 @@
 #include "hercules.h"
 #include "opcode.h"
 
-#include "decimal128.h"
-#include "decimal64.h"
-#include "decimal32.h"
-#include "decPacked.h"
-
 #if defined( FEATURE_044_PFPO_FACILITY )
 
-#define GR0_IS(           _optbits )    ((_optbits) & 0x80)
-#define GR0_AE(           _optbits )    ((_optbits) & 0x40)
-#define GR0_TR_HFP_OVER(  _optbits )    ((_optbits) & 0x20)
-#define GR0_TR_HFP_UNDER( _optbits )    ((_optbits) & 0x10)
-#define GR0_TR_BFP_RSRVD( _optbits )    ((_optbits) & 0x30)
-#define GR0_TR_DQPC(      _optbits )    ((_optbits) & 0x20)
-#define GR0_TR_DPQC(      _optbits )    ((_optbits) & 0x10)
-#define GR0_RM(           _optbits )    ((_optbits) & 0x0F)
+#if !defined( _PFPO_ARCH_INDEPENDENT_ )
+#define       _PFPO_ARCH_INDEPENDENT_
+
+#define GR0_IS( _optbits )    ((_optbits) & 0x80)   /* Inexact supp. */
+#define GR0_AE( _optbits )    ((_optbits) & 0x40)   /* Alt. action   */
+#define GR0_58( _optbits )    ((_optbits) & 0x20)   /* HFP overflow / DQPC  */
+#define GR0_59( _optbits )    ((_optbits) & 0x10)   /* HFP underflow / DPQC */
+#define GR0_RM( _optbits )    ((_optbits) & 0x0F)
 
 const uint16_t DPD2BIN[1024]={    0,    1,    2,    3,    4,    5,    6,    7,
     8,    9,   80,   81,  800,  801,  880,  881,   10,   11,   12,   13,   14,
@@ -222,2335 +223,790 @@ const uint16_t BIN2DPD[1000]={
    142,  143,  398,  399,  654,  655,  910,  911,  238,  239,
    158,  159,  414,  415,  670,  671,  926,  927,  254,  255};
 
-const int  hflmaxdigit [5] = { 0,   6,   14, 0,    28 };
-const int  dflmaxdigit [5] = { 0,   7,   16, 0,    34 };
-const int  bflmaxdigit [5] = { 0,  23,   52, 0,   112 };
-const int  dflsigbits  [5] = { 0,  20,   18, 0,    14 };
-const int  dflrbebits  [5] = { 0,   6,    8, 0,    12 };
-const int  dflexpmax   [5] = { 0, 101,  398, 0,  6176 };
-const int  dflrbefac   [5] = { 0,  64,  256, 0,  4096 };
-const int  bflexpbits  [5] = { 0,   9,   12, 0,    16 };
-const int  bflexpbias  [5] = { 0, 127, 1023, 0, 16383 };
-const int  bflexpmax   [5] = { 0, 255, 2047, 0, 32767 };
-
-#define ARRAYMAX    7
-#define ARRAYPAD    3
-
-/***************************************************************/
-/*   arraydiv:  Divide an array of integer values by a single  */
-/*              integer value.  This is essentially using long */
-/*              division where each integer is treated as a    */
-/*              single digit.  The routine is needed because   */
-/*              number longer than 64 bits are used to main-   */
-/*              tain precision.  The integers are stored in    */
-/*              an array of long long values to deal with      */
-/*              carry issues.                                  */
-/***************************************************************/
-void arraydiv(unsigned int *ltab,int divisor,int ntab,unsigned int *rem)
+/*-------------------------------------------------------------------*/
+/* Floating-point formats, by PFPO operand-format code. The value of */
+/* a number is an integer of up to 'digits' digits times radix**exp, */
+/* with exp from 'emin' to 'emax'.                                   */
+/*-------------------------------------------------------------------*/
+typedef struct PFPOFMT
 {
-  unsigned long long temp1 = 0;
-  unsigned long long work1;
-  unsigned long long divisort;
-  unsigned long long dividend;
-  int i;
-  work1 = (unsigned long long)ltab[0];
-  divisort = (unsigned long long)divisor;
-  for (i = 0;i < ntab;i++)
-  {
-    dividend = work1 / divisort;
-    ltab[i] = (unsigned int)(dividend & 0x00000000ffffffffll);
-    temp1 = work1 % divisort;
-    if ((i + 1 ) < ntab)
-      work1 = (temp1 << 32) + (unsigned long long)ltab[i + 1];
-  }
-  *rem = (unsigned int)temp1;
-  return;
+    int  radix;             /* 2, 10 or 16; zero = invalid format    */
+    int  digits;            /* Precision in digits of the radix      */
+    int  width;             /* Width of the format in bits           */
+    int  fbits;             /* Width of the (trailing) fraction      */
+    int  emin, emax;        /* Exponent range                        */
+}
+PFPOFMT;
+
+static const PFPOFMT pfpofmt[16] =
+{
+    { 16,   6,  32,  24,    -70,    57 },       /* 00 HFP short      */
+    { 16,  14,  64,  56,    -78,    49 },       /* 01 HFP long       */
+    { 16,  28, 128, 112,    -92,    35 },       /* 02 HFP extended   */
+    {  0 }, { 0 },
+    {  2,  24,  32,  23,   -149,   104 },       /* 05 BFP short      */
+    {  2,  53,  64,  52,  -1074,   971 },       /* 06 BFP long       */
+    {  2, 113, 128, 112, -16494, 16271 },       /* 07 BFP extended   */
+    { 10,   7,  32,  20,   -101,    90 },       /* 08 DFP short      */
+    { 10,  16,  64,  50,   -398,   369 },       /* 09 DFP long       */
+    { 10,  34, 128, 110,  -6176,  6111 },       /* 0A DFP extended   */
+};
+
+#define PFPO_FORMAT( _ofc )     (&pfpofmt[ (_ofc) < 16 ? (_ofc) : 15 ])
+
+/*-------------------------------------------------------------------*/
+/* Unsigned integers of 128 bits                                     */
+/*-------------------------------------------------------------------*/
+typedef struct PFPONUM { U64 h, l; } PFPONUM;
+
+static inline PFPONUM num_shl( PFPONUM a, int n )
+{
+    if (n >= 64) { a.h = a.l << (n - 64);                    a.l = 0;   }
+    else if (n)  { a.h = (a.h << n) | (a.l >> (64 - n));     a.l <<= n; }
+    return a;
 }
 
-/***************************************************************/
-/*   arrayadd:  Add an array of integer values to another array*/
-/*              of integer values.  The integers are stored as */
-/*              long longs to avoid carry issues.              */
-/***************************************************************/
-void arrayadd(unsigned int *tab1,unsigned int *tab2,int ntab1, int ntab2)
+static inline PFPONUM num_shr( PFPONUM a, int n )
 {
-  unsigned long long carry = 0;
-  unsigned long long op1;
-  unsigned long long op2;
-  int i;
-  int tab2ctr = ntab2;
-  for (i = ntab1 - 1;i >= 0;i--)
-  {
-    op1 = (unsigned long long)tab1[i];
-    if (tab2ctr < 1)
-      op1 += carry;
-    else
+    if (n >= 64) { a.l = a.h >> (n - 64);                    a.h = 0;   }
+    else if (n)  { a.l = (a.l >> n) | (a.h << (64 - n));     a.h >>= n; }
+    return a;
+}
+
+/* The rightmost n bits, n < 128 */
+static inline PFPONUM num_low( PFPONUM a, int n )
+{
+    if (n >= 64) a.h &= ((U64)1 << (n - 64)) - 1;
+    else       { a.h  = 0; a.l &= ((U64)1 << n) - 1; }
+    return a;
+}
+
+static inline PFPONUM num_or( PFPONUM a, PFPONUM b )
+{
+    a.h |= b.h; a.l |= b.l;
+    return a;
+}
+
+static inline bool num_zero( PFPONUM a )
+{
+    return !(a.h | a.l);
+}
+
+static inline bool num_ge( PFPONUM a, PFPONUM b )
+{
+    return a.h > b.h || (a.h == b.h && a.l >= b.l);
+}
+
+/* a * mult + add */
+static PFPONUM num_muladd( PFPONUM a, U32 mult, U32 add )
+{
+    U64 t0 = (a.l & 0xFFFFFFFF) * mult + add;
+    U64 t1 = (a.l >> 32)        * mult + (t0 >> 32);
+
+    a.h = a.h * mult + (t1 >> 32);
+    a.l = (t1 << 32) | (t0 & 0xFFFFFFFF);
+    return a;
+}
+
+/* Divide by a small number, return the remainder */
+static U32 num_div( PFPONUM* a, U32 div )
+{
+    U64 t1, t0, h = a->h;
+
+    a->h =   h / div;
+    t1   = ((h % div) << 32) | (a->l >> 32);
+    t0   = ((t1 % div) << 32) | (a->l & 0xFFFFFFFF);
+    a->l = ((t1 / div) << 32) | (t0 / div);
+    return (U32)(t0 % div);
+}
+
+static PFPONUM num_pow( int radix, int n )
+{
+    PFPONUM a = { 0, 1 };
+
+    if (radix != 10)
+        return num_shl( a, radix == 16 ? 4 * n : n );
+    while (n--)
+        a = num_muladd( a, 10, 0 );
+    return a;
+}
+
+/* The largest number with n digits */
+static PFPONUM num_max( int radix, int n )
+{
+    PFPONUM a = num_pow( radix, n );
+
+    if (!a.l--)
+        a.h--;
+    return a;
+}
+
+/*-------------------------------------------------------------------*/
+/* Big integers: 32-bit words, the least significant word first      */
+/*-------------------------------------------------------------------*/
+/* The extended formats need the biggest ones: 5**6176, the divisor  */
+/* for the smallest DFP numbers, has 14341 bits. The dividend can    */
+/* have 128 bits more, plus 63 bits and one word for the division.   */
+/*-------------------------------------------------------------------*/
+#define BIGWORDS    460
+
+typedef struct PFPOBIG { int n; U32 w[ BIGWORDS ]; } PFPOBIG;
+
+static void big_mul( PFPOBIG* a, U32 mult )
+{
+    U64 t = 0;
+    int i;
+
+    for (i=0; i < a->n; i++)
     {
-      op2 = (unsigned long long)tab2[i];
-      op1 += op2 + carry;
-      tab2ctr--;
+        t += (U64) a->w[i] * mult;
+        a->w[i] = (U32) t;
+        t >>= 32;
     }
-    carry = op1 >> 32;
-    tab1[i] = (unsigned int)(op1 & 0x00000000ffffffffll);
-    if (carry == 0 && tab2ctr < 1)
-      break;
-  }
-  tab1[0] += (unsigned int)carry;
-  return;
+    if (t)
+        a->w[ a->n++ ] = (U32) t;
 }
 
-/***************************************************************/
-/*   arrayaddint:  Add an integer value to an array of integer */
-/*                 values.  The array is stored as long longs  */
-/*                 to simplify carry issues.                   */
-/***************************************************************/
-void arrayaddint(unsigned int *tab1,int incr,int ntab)
+/* a = num * 5**n, num not zero */
+static void big_set( PFPOBIG* a, PFPONUM num, int n )
 {
-  unsigned long long carry = 0;
-  unsigned long long op1;
-  unsigned long long op2;
-  int i;
-  op2 = (unsigned long long)incr;
-  op1 = (unsigned long long)tab1[ntab - 1];
-  op1 += op2;
-  carry = op1 >> 32;
-  op1 &= 0x00000000ffffffffll;
-  tab1[ntab - 1] = (unsigned int)op1;
-  i = ntab - 2;
-  while (carry && i > 0)
-  {
-    op1 = (unsigned long long)tab1[i];
-    op1 += carry;
-    carry = op1 >> 32;
-    op1 &= 0x00000000ffffffffll;
-    tab1[i] = (unsigned int)op1;
-    i--;
-  }
-  tab1[0] += (unsigned int)carry;
-  return;
+    a->w[0] = (U32) num.l; a->w[1] = (U32) (num.l >> 32);
+    a->w[2] = (U32) num.h; a->w[3] = (U32) (num.h >> 32);
+    for (a->n = 4; !a->w[ a->n - 1 ]; a->n--);
+
+    for (; n >= 13; n -= 13)
+        big_mul( a, 1220703125 );               /* 5**13             */
+    for (; n > 0; n--)
+        big_mul( a, 5 );
 }
 
-/***************************************************************/
-/*   arraymlt:  Multiply an array of integer values by a single*/
-/*              integer value.  This is done using long        */
-/*              multiplication where each integer is treated as*/
-/*              a single digit.                                */
-/***************************************************************/
-void arraymlt(unsigned int *ltab,int mult,int ntab)
+static void big_shl( PFPOBIG* a, int shift )
 {
-  int i;
-  unsigned long long carry = 0;
-  unsigned long long op1;
-  unsigned long long op2 = (unsigned long long)mult;
-  for (i = ntab - 1;i >= 0;i--)
-  {
-    op1 = (unsigned long long)ltab[i];
-    op1 = (op1 * op2) + carry;
-    carry = op1 >> 32;
-    op1 &= 0x00000000ffffffffll;
-    ltab[i] = (unsigned int)op1;
-  }
-  ltab[0] += (unsigned int)carry;
-  return;
-}
+    int words = shift / 32;
 
-/***************************************************************/
-/*   arrayshiftright:  Shift an array of integers a specified  */
-/*              number of bits.                                */
-/***************************************************************/
-void arrayshiftright(unsigned int *ltab,int ntab,int shift, unsigned int *remtab)
-{
-  int i;
-  int rx = ntab - 1;
-  int shiftctr;
-  int shiftword;
-  unsigned int temp1;
-  unsigned int temp2;
-  shiftword = shift / 32;
-  memset(remtab, 0x00, ntab * sizeof(int));
-  if (shiftword > 0)
-  {
-    for (i = ntab - 1; i > ntab - shiftword - 1; i--)
+    big_mul( a, (U32)1 << (shift % 32) );
+    if (words)
     {
-      remtab[rx] = ltab[i];
-      rx--;
+        memmove( &a->w[ words ], a->w, a->n * sizeof( U32 ));
+        memset( a->w, 0, words * sizeof( U32 ));
+        a->n += words;
     }
-    for (i = ntab - 1; i >= shiftword; i--)
-      ltab[i] = ltab[i - shiftword];
-    for (; i >= 0; i--)
-      ltab[i] = 0;
-    shift -= 32 * shiftword;
-  }
-  if (shift == 0)
-    return;
-  shiftctr = 32 - shift;
-  temp1 = 0;
-  for (i = 0; i < ntab; i++)
-  {
-    temp2 = ltab[i] << shiftctr;
-    if (i == ntab - 1)
-      remtab[rx] = temp2 >> shiftctr;
-    ltab[i] >>= shift;
-    ltab[i] += temp1;
-    temp1 = temp2;
-  }
-  return;
 }
 
-/***************************************************************/
-/*   arrayshiftleft:   Shift an array of integers a specified  */
-/*              number of bits.                                */
-/***************************************************************/
-void arrayshiftleft(unsigned int *ltab,int ntab,int shift)
+/* Returns true if a bit that is not zero was lost */
+static bool big_shr( PFPOBIG* a, int shift )
 {
-  int i;
-  int shiftctr;
-  int shiftword;
-  int wordnum;
-  unsigned int temp1;
-  unsigned int temp2;
-  shiftword = shift / 32;
-  if (shiftword > 0)
-  {
-    wordnum = ntab - shiftword;
-    for (i = 0; i < wordnum; i++)
-      ltab[i] = ltab[i + shiftword];
-    for (; i < ntab; i++)
-      ltab[i] = 0;
-    shift -= 32 * shiftword;
-  }
-  temp1 = 0;
-  if (shift == 0)
-    return;
-  shiftctr = 32 - shift;
-  for (i = ntab - 1; i >= 0; i--)
-  {
-    temp2 = ltab[i] >> shiftctr;
-    ltab[i] <<= shift;
-    ltab[i] += temp1;
-    temp1 = temp2;
-  }
-  return;
-}
+    int  i, words = shift / 32;
+    U64  t = 0;
+    bool lost = false;
 
-/***************************************************************/
-/*   dflexp:  Extract the exponent value for a decfloat number.*/
-/***************************************************************/
-int dflexp(int expword,int *lmdrtn,int dflwords)
-{
-  int exp;
-  int lmd;
-  int exp1;
-  int cbits;
-  cbits = expword >> dflrbebits[dflwords];
-  if (cbits < 24)
-  {
-    lmd = cbits % 8;
-    exp1 = cbits / 8;
-  }
-  else
-  {
-    if (cbits % 2)
-      lmd = 9;
-    else
-      lmd = 8;
-    exp1 = (cbits >> 1) % 2;
-  }
-  exp = (exp1 << dflrbebits[dflwords]) + (expword % dflrbefac[dflwords]) - dflexpmax[dflwords];
-  *lmdrtn = lmd;
-  return exp;
-}
+    if (words > a->n)
+        words = a->n;
+    for (i=0; i < words; i++)
+        lost |= a->w[i] != 0;
+    a->n -= words;
+    memmove( a->w, &a->w[ words ], a->n * sizeof( U32 ));
 
-int getlzerobits(unsigned int *ltab, int ntab)
-{
-  int bitctr = 0;
-  int i;
-  int bctr = 0;
-  unsigned int temp1;
-  for (i = 0; i < ntab; i++)
-  {
-    if (ltab[i] == 0)
+    for (i = a->n - 1; i >= 0; i--)
     {
-      bitctr += 32;
-      continue;
+        t = (t << 32) | a->w[i];
+        a->w[i] = (U32) (t >> (shift % 32));
     }
-    temp1 = ltab[i];
-    while (temp1 > 0)
-    {
-      bctr++;
-      temp1 >>= 1;
-    }
-    bitctr += (32 - bctr);
-    break;
-  }
-  return bitctr;
+    return lost || (t & (((U64)1 << (shift % 32)) - 1));
 }
 
-void roundarray(unsigned int *ntab, int nword, int roundrule, int rem, int base, int neg,int type, int mid)
+/*-------------------------------------------------------------------*/
+/* Quotient of num * 5**n * 2**shift, which must be less than 2**128.*/
+/* *lost is set to true if there is a remainder.                     */
+/*-------------------------------------------------------------------*/
+static PFPONUM big_quotient( PFPONUM num, int n, int shift, bool* lost )
 {
-  int half = base / 2;
-  switch (roundrule)
-  {
-  case 0:
-    if (rem > half)
-      arrayaddint(ntab, 1, nword);
-    else
-      if (rem == half)
-      {
-        if (mid == 0)
-          arrayaddint(ntab, 1, nword);
+    static const PFPONUM one = { 0, 1 };
+    PFPONUM q = { 0, 0 };
+    PFPOBIG a, d;
+    U64     t, qhat, rhat, borrow;
+    U32     top;
+    int     i, j, norm;
+
+    /* Between HFP and BFP, all bits fit in 128 bits */
+    if (!n)
+    {
+        *lost = shift < 0 && !num_zero( num_low( num, -shift ));
+        return shift < 0 ? num_shr( num, -shift ) : num_shl( num, shift );
+    }
+
+    if (n > 0)
+    {
+        *lost = false;
+        big_set( &a, num, n );
+        if (shift > 0)
+            big_shl( &a, shift );
         else
-        if (ntab[nword - 1] & 0x00000001)
-          arrayaddint(ntab, 1, nword);
-      }
-    break;
-  case 1:
-    break;
-  case 2:
-    if (!neg)
-      arrayaddint(ntab, 1, nword);
-    break;
-  case 3:
-    if (neg)
-      arrayaddint(ntab, 1, nword);
-    break;
-  case 4:
-    if (rem >= half)
-      arrayaddint(ntab, 1, nword);
-    break;
-  case 5:
-    if (rem > half)
-      arrayaddint(ntab, 1, nword);
-    break;
-  case 6:
-    if (rem > 0)
-      arrayaddint(ntab, 1, nword);
-    break;
-  case 7:
-    switch (type)
-    {
-    case 0:
-    case 1:
-      if ((ntab[nword - 1] & 0x00000001) == 0x00)
-        arrayaddint(ntab, 1, nword);
-      break;
-    case 2:
-      if (rem == 0 || rem == 5)
-        arrayaddint(ntab, 1, nword);
-      break;
-    }
-    break;
-  }
-  return;
-}
-
-int checkhfp(unsigned int *hfltab, int hflnum, int *hexpptr, BYTE optbits, int *fpc,int roundrule, int neg)
-{
-  int cc = 0;
-  int rx;
-  int i;
-  int rbit;
-  int mid;
-  int rem;
-  int hexp = *hexpptr;
-  int shiftmax = 0;
-  int shiftamt;
-  unsigned int remtab[4];
-  if (hexp > 127)
-  {
-    if (GR0_TR_HFP_OVER( optbits ))
-    {
-      if (*fpc & FPC_MASK_IMO)
-      {
-        *fpc &= ~(FPC_FLAG_SFX | FPC_DXC);
-        *fpc |= DXC_IEEE_OF_INEX_TRUNC << FPC_DXC_SHIFT;
-        hfltab[0] |= 0x41000000;
-        if (GR0_AE( optbits ))
-          cc = 2;
-        else
-          cc = -7;
-      }
-      else
-      {
-        memset(hfltab, 0xff, sizeof(int) * hflnum);
-        hfltab[0] &= 0x00ffffff;
-        hfltab[0] |= 0x7f000000;
-        *fpc |= DXC_IEEE_OF_INEX_TRUNC << FPC_DXC_SHIFT;
-        cc = 2;
-      }
-    }
-    else
-    {
-      if (*fpc & FPC_MASK_IMI)
-      {
-        *fpc &= ~(FPC_FLAG_SFX | FPC_DXC);;
-        *fpc |= FPC_DXC_I;
-        if (GR0_AE( optbits ))
-          cc = 2;
-        else
-          cc = -7;
-
-      }
-      else
-      {
-        memset(hfltab, 0xff, sizeof(int) * hflnum);
-        hfltab[0] &= 0x00ffffff;
-        hfltab[0] |= 0x7f000000;
-        *fpc |= FPC_FLAG_SFI;
-        cc = 2;
-      }
-    }
-  }
-  else
-    if (hexp < 0)
-    {
-      switch (hflnum)
-      {
-      case 1:
-        shiftmax = 20;
-        break;
-      case 2:
-        shiftmax = 52;
-        break;
-      case 4:
-        hfltab[2] = (hfltab[2] << 8) + ((hfltab[3] & 0xff000000) >> 24);
-        hfltab[3] <<= 8;
-        shiftmax = 108;
-        break;
-      }
-      shiftamt = abs(hexp);
-      if (shiftmax >= shiftamt)
-      {
-        if (hflnum == 4)
-          shiftamt += 8;
-        arrayshiftright(hfltab, hflnum, shiftamt, remtab);
-        if (shiftamt % 32)
-          rx = hflnum - (shiftamt / 32) - 1;
-        else
-          rx = hflnum - (shiftamt / 32);
-        rbit = 32 - (shiftamt % 32);
-        rem = remtab[rx] >> (28 - rbit);
-        remtab[rx] = (remtab[rx] << (rbit + 4)) >> (rbit + 4);
-        if (rem == 8)
+            *lost = big_shr( &a, -shift );
+        for (i = a.n - 1; i >= 0; i--)
         {
-          mid = 1;
-          for (i = rx; i < hflnum; i++)
-          {
-            if (remtab[i] != 0)
+            q = num_shl( q, 32 );
+            q.l |= a.w[i];
+        }
+        return q;
+    }
+
+    /* Shift both numbers until the first bit of the divisor is one
+       and the divisor has at least two words */
+    big_set( &d, one, -n );
+    if (shift < 0)
+    {
+        big_shl( &d, -shift );
+        shift = 0;
+    }
+    norm = d.n == 1 ? 32 : 0;
+    for (top = d.w[ d.n - 1 ]; !(top & 0x80000000); top <<= 1)
+        norm++;
+    big_shl( &d, norm );
+    big_set( &a, num, 0 );
+    big_shl( &a, shift + norm );
+    a.w[ a.n ] = 0;
+
+    /* Knuth, The Art of Computer Programming, volume 2, 4.3.1, D */
+    for (j = a.n - d.n; j >= 0; j--)
+    {
+        t    = ((U64) a.w[ j + d.n ] << 32) | a.w[ j + d.n - 1 ];
+        qhat = t / d.w[ d.n - 1 ];
+        rhat = t % d.w[ d.n - 1 ];
+        while (qhat >> 32 || qhat * d.w[ d.n - 2 ] > ((rhat << 32) | a.w[ j + d.n - 2 ]))
+        {
+            qhat--;
+            rhat += d.w[ d.n - 1 ];
+            if (rhat >> 32)
+                break;
+        }
+        for (borrow = t = 0, i=0; i <= d.n; i++)
+        {
+            t += i < d.n ? qhat * d.w[i] : 0;
+            borrow = (U64) a.w[ i + j ] - (t & 0xFFFFFFFF) - borrow;
+            a.w[ i + j ] = (U32) borrow;
+            borrow = borrow >> 63;
+            t >>= 32;
+        }
+        if (borrow)
+        {
+            qhat--;
+            for (t = 0, i=0; i <= d.n; i++)
             {
-              mid = 0;
-              break;
+                t += (U64) a.w[ i + j ] + (i < d.n ? d.w[i] : 0);
+                a.w[ i + j ] = (U32) t;
+                t >>= 32;
             }
-          }
         }
-        else
-          mid = 0;
-        roundarray(hfltab, hflnum, roundrule, rem, 16, neg, 0, mid);
-        *fpc |= FPC_FLAG_SFX;
-        if (hflnum == 4)
-        {
-          hfltab[0] = (hfltab[0] << 8) | (hfltab[1] >> 24);
-          hfltab[1] = (hfltab[1] << 8) | (hfltab[2] >> 24);
-          hfltab[2] &= 0x00ffffff;
-        }
-        *hexpptr = 0;
-        return 0;
-      }
-      if (GR0_TR_HFP_UNDER( optbits ))
-      {
-        if ((*fpc & FPC_MASK_IMU) && !GR0_AE( optbits ))
-        {
-          cc = -7;
-          *fpc &= ~FPC_DXC;
-          *fpc |= DXC_IEEE_INVALID_OP << FPC_DXC_SHIFT;
-        }
-        else
-        {
-          memset(hfltab, 0x00, sizeof(int) * hflnum);
-          *fpc |= (FPC_FLAG_SFU | FPC_FLAG_SFX);
-          cc = 2;
-        }
-      }
-      else
-      {
-        if ((*fpc & FPC_MASK_IMI) && !GR0_AE( optbits ))
-        {
-          cc = -7;
-          *fpc &= ~FPC_DXC;
-          *fpc |= DXC_IEEE_INVALID_OP << FPC_DXC_SHIFT;
-        }
-        else
-        {
-          memset(hfltab, 0x00, sizeof(int) * hflnum);
-          *fpc |= FPC_FLAG_SFX;
-          cc = 2;
-        }
-      }
+        q = num_shl( q, 32 );
+        q.l |= qhat;
     }
-  return cc;
+    for (*lost = false, i=0; i < a.n; i++)
+        *lost |= a.w[i] != 0;
+    return q;
 }
 
-int checkbfp(unsigned int *bfltab, int bflnum, int bexp, BYTE optbits, int *fpc,int roundrule,int neg)
-{
-  int cc = 0;
-  int rx;
-  int rbit;
-  int mid;
-  int rem;
-  int i;
-  int shiftamt;
-  int shiftmax = 0;
-  unsigned int remtab[4];
-  int maxexp = bflexpmax[bflnum];
-  if (bexp > maxexp)
-  {
-    if (*fpc & FPC_MASK_IMO)
-    {
-      *fpc &= ~(FPC_FLAG_SFX | FPC_DXC);;
-      *fpc |= DXC_IEEE_OF_INEX_TRUNC << FPC_DXC_SHIFT;
-      switch (bflnum)
-      {
-      case 1:
-        bfltab[0] |= 0x3f800000;
-        break;
-      case 2:
-        bfltab[0] |= 0x3ff80000;
-        break;
-      case 4:
-        bfltab[0] |= 0x3fff8000;
-        break;
-      }
-      if (GR0_AE( optbits ))
-        cc = 2;
-      else
-        cc = -7;
-    }
-    else
-    {
-      memset(bfltab, 0xff, sizeof(int) * bflnum);
-      switch (bflnum)
-      {
-      case 1:
-        bfltab[0] = 0x7f800000;
-        break;
-      case 2:
-        bfltab[0] = 0x7ff80000;
-        bfltab[1] = 0;
-        break;
-      case 4:
-        bfltab[0] = 0x7fff8000;
-        bfltab[1] = 0;
-        bfltab[2] = 0;
-        bfltab[3] = 0;
-        break;
-      }
+/*-------------------------------------------------------------------*/
+/* Decode a floating-point datum, right aligned in x                 */
+/*-------------------------------------------------------------------*/
+typedef enum { PFPO_NUMBER, PFPO_INF, PFPO_QNAN, PFPO_SNAN } PFPOKIND;
 
-      *fpc |= FPC_FLAG_SFO;
-      cc = 2;
-    }
-  }
-  else
-    if (bexp < 0)
+typedef struct PFPOVAL
+{
+    PFPOKIND  kind;
+    bool      neg;
+    PFPONUM   coef;         /* coef * radix**exp, or payload of NaN  */
+    int       exp;
+}
+PFPOVAL;
+
+/* The payload of a BFP NaN is an integer with its bits reversed */
+static PFPONUM reverse_bits128( PFPONUM a, int n )
+{
+    PFPONUM r = { 0, 0 };
+
+    for (; n; n--)
     {
-      switch (bflnum)
-      {
-      case 1:
-        shiftmax = 22;
-        break;
-      case 2:
-        shiftmax = 51;
-        break;
-      case 3:
-        shiftmax = 111;
-        break;
-      }
-      shiftamt = abs(bexp);
-      if (shiftmax >= shiftamt)
-      {
-        arrayshiftright(bfltab, bflnum, shiftamt, remtab);
-        if (shiftamt % 32)
-          rx = bflnum - (shiftamt / 32) - 1;
-        else
-          rx = bflnum - (shiftamt / 32);
-        rbit = 32 - (shiftamt % 32);
-        rem = remtab[rx] >> (31 - rbit);
-        remtab[rx] = (remtab[rx] << (rbit + 1)) >> (rbit + 1);
-        if (rem == 1)
+        r = num_shl( r, 1 );
+        r.l |= a.l & 1;
+        a = num_shr( a, 1 );
+    }
+    return r;
+}
+
+static void pfpo_decode( const PFPOFMT* f, PFPONUM x, PFPOVAL* v )
+{
+    PFPONUM fraction = num_low( x, f->fbits );
+    int     e, i, digit, ebits;
+
+    v->kind = PFPO_NUMBER;
+    v->neg  = num_shr( x, f->width - 1 ).l;
+
+    if (f->radix == 16)
+    {
+        if (f->width == 128)
         {
-          mid = 1;
-          for (i = rx; i < bflnum; i++)
-          {
-            if (remtab[i] != 0)
+            /* The sign and characteristic of the second half are ignored */
+            fraction   = num_shl( num_low( num_shr( x, 64 ), 56 ), 56 );
+            fraction.l |= x.l & 0x00FFFFFFFFFFFFFFULL;
+        }
+        v->coef = fraction;
+        v->exp  = (int)(num_shr( x, f->width - 8 ).l & 0x7F) + f->emin;
+    }
+    else if (f->radix == 2)
+    {
+        ebits   = f->width - 1 - f->fbits;
+        e       = (int) num_shr( x, f->fbits ).l & ((1 << ebits) - 1);
+        v->coef = fraction;
+        v->exp  = f->emin;
+
+        if (e == (1 << ebits) - 1)
+        {
+            if (num_zero( fraction ))
+                v->kind = PFPO_INF;
+            else
             {
-              mid = 0;
-              break;
+                v->kind = num_shr( fraction, f->fbits - 1 ).l ? PFPO_QNAN : PFPO_SNAN;
+                v->coef = reverse_bits128( fraction, f->fbits - 1 );
             }
-          }
+        }
+        else if (e)
+        {
+            v->coef = num_or( fraction, num_pow( 2, f->fbits ));
+            v->exp += e - 1;
+        }
+    }
+    else /* (f->radix == 10) */
+    {
+        ebits = f->width - 6 - f->fbits;
+        e     = (int) num_shr( x, f->fbits ).l & ((1 << ebits) - 1);
+        i     = (int) num_shr( x, f->width - 6 ).l & 0x1F;
+
+        if (i < 24)
+        {
+            digit = i & 7;
+            e    |= (i >> 3) << ebits;
         }
         else
-          mid = 0;
-        roundarray(bfltab, bflnum , roundrule, rem, 2, neg, 1, mid);
-        *fpc |= FPC_FLAG_SFX;
-        return 0;
-      }
-      if (*fpc & FPC_MASK_IMU)
-      {
-        if (GR0_AE( optbits ))
         {
-          cc = 2;
-          *fpc &= ~FPC_DXC;
-          *fpc |= DXC_IEEE_UF_INEX_INCR << FPC_DXC_SHIFT;
+            digit = 8 + (i & 1);
+            e    |= ((i >> 1) & 3) << ebits;
+        }
+        if (i == 30)
+            v->kind = PFPO_INF;
+        if (i == 31)
+        {
+            v->kind = num_shr( x, f->width - 7 ).l & 1 ? PFPO_SNAN : PFPO_QNAN;
+            digit = 0;
+        }
+        v->coef.h = 0;
+        v->coef.l = digit;
+        for (i = f->fbits - 10; i >= 0; i -= 10)
+            v->coef = num_muladd( v->coef, 1000, DPD2BIN[ num_shr( fraction, i ).l & 0x3FF ] );
+        v->exp = e + f->emin;
+    }
+}
+
+/*-------------------------------------------------------------------*/
+/* Encode a floating-point datum, right aligned in the result        */
+/*-------------------------------------------------------------------*/
+static PFPONUM pfpo_encode( const PFPOFMT* f, const PFPOVAL* v )
+{
+    PFPONUM x    = v->coef;
+    PFPONUM sign = { 0, v->neg };
+    PFPONUM t    = { 0, 0 };
+    int     i, ebits;
+
+    if (f->radix == 16)
+    {
+        t.l = num_zero( x ) ? 0 : v->exp - f->emin;
+        if (f->width == 128)
+        {
+            /* Make room for the sign and characteristic of the second half */
+            x.h = (x.h << 8) | (x.l >> 56);
+            x.l = (x.l & 0x00FFFFFFFFFFFFFFULL) | (sign.l << 63);
+            if (!num_zero( v->coef ))
+                x.l |= ((t.l - 14) & 0x7F) << 56;
+        }
+        t = num_shl( t, f->width - 8 );
+    }
+    else if (f->radix == 2)
+    {
+        if (v->kind == PFPO_NUMBER)
+        {
+            if (num_ge( x, num_pow( 2, f->fbits )))
+                t.l = v->exp - f->emin + 1;
+            x = num_low( x, f->fbits );
         }
         else
         {
-          cc = -7;
-          *fpc &= ~FPC_DXC;
-          *fpc |= DXC_IEEE_INVALID_OP  << FPC_DXC_SHIFT;
+            t.l = ((U64)1 << (f->width - 1 - f->fbits)) - 1;
+            if (v->kind != PFPO_INF)
+            {
+                /* (a payload that does not fit becomes zero) */
+                if (num_ge( x, num_pow( 2, f->fbits - 1 )))
+                    x.h = x.l = 0;
+                x = num_or( reverse_bits128( x, f->fbits - 1 ), num_pow( 2, f->fbits - 1 ));
+            }
         }
-      }
-      else
-      {
-        memset(bfltab, 0x00, sizeof(int) * bflnum);
-        *fpc |= (FPC_FLAG_SFU | FPC_FLAG_SFX);
-        cc = 2;
-      }
+        t = num_shl( t, f->fbits );
     }
-  return cc;
+    else /* (f->radix == 10) */
+    {
+        PFPONUM c = x;
+        x = t;
+        for (i=0; i < f->fbits; i += 10)
+        {
+            t.l = BIN2DPD[ num_div( &c, 1000 )];
+            x   = num_or( x, num_shl( t, i ));
+        }
+        t.l = v->exp - f->emin;
+        ebits = f->width - 6 - f->fbits;
+        if (v->kind == PFPO_INF)
+            t.l = 30 << ebits;
+        else if (v->kind != PFPO_NUMBER)
+        {
+            if (!num_zero( c ))
+                x.h = x.l = 0;
+            t.l = 31 << ebits;
+        }
+        else
+        {
+            i   = (int) (t.l >> ebits);
+            i   = c.l < 8 ? (i << 3) | (int) c.l : 24 | (i << 1) | ((int) c.l & 1);
+            t.l = (t.l & ((1 << ebits) - 1)) | ((U64)i << ebits);
+        }
+        t = num_shl( t, f->fbits );
+    }
+    return num_or( num_or( x, t ), num_shl( sign, f->width - 1 ));
 }
 
-/***************************************************************/
-/*   dfl2hfl:  Convert a decfloat value to hexfloat            */
-/***************************************************************/
-int dfl2hflbfl(unsigned int * dfltab,unsigned int * hfltab,int dflwords,int hflwords,BYTE optbits,int binflg,int *fpc)
-{
-  int i;
-  unsigned int dec[ARRAYMAX];
-  unsigned int hfl[ARRAYMAX];
-  int k;
-  unsigned int wrk[ARRAYMAX];
-  unsigned int remtab[ARRAYMAX];
-  BYTE decwork[6210];
-  unsigned int rem;
-  BYTE binzero[ARRAYMAX * sizeof(int)];
-  long long wk;
-  int decnum;
-  int cc = 0;
-  int roundrule;
-  int hexp;
-  int rx;
-  int rbit;
-  int ndigit;
-  int maxdigit = 0;
-  int maxbits;
-  int numbits;
-  int expword2 = 0;
-  int shiftamt;
-  int shiftstd;
-  int bitctr;
-  int ndpd;
-  int fac10;
-  int neg = 0;
-  int exact = 1;
-  int exp;
-  int bexp;
-  int delta;
-  int expword = 0;
-  //  the following table is used to reverse the bits in a byte.  This is needed
-  //  for nan processing
-  unsigned int bittab1[256] = {
-    0x00, 0x80, 0x40, 0xc0, 0x20, 0xa0, 0x60, 0xe0, 0x10, 0x90, 0x50, 0xd0, 0x30, 0xb0, 0x70, 0xf0,
-    0x08, 0x88, 0x48, 0xc8, 0x28, 0xa8, 0x68, 0xe8, 0x18, 0x98, 0x58, 0xd8, 0x38, 0xb8, 0x78, 0xf8,
-    0x04, 0x84, 0x44, 0xc4, 0x24, 0xa4, 0x64, 0xe4, 0x14, 0x94, 0x54, 0xd4, 0x34, 0xb4, 0x74, 0xf4,
-    0x0c, 0x8c, 0x4c, 0xcc, 0x2c, 0xac, 0x6c, 0xec, 0x1c, 0x9c, 0x5c, 0xdc, 0x3c, 0xbc, 0x7c, 0xfc,
-    0x02, 0x82, 0x42, 0xc2, 0x22, 0xa2, 0x62, 0xe2, 0x12, 0x92, 0x52, 0xd2, 0x32, 0xb2, 0x72, 0xf2,
-    0x0a, 0x8a, 0x4a, 0xca, 0x2a, 0xaa, 0x6a, 0xea, 0x1a, 0x9a, 0x5a, 0xda, 0x3a, 0xba, 0x7a, 0xfa,
-    0x06, 0x86, 0x46, 0xc6, 0x26, 0xa6, 0x66, 0xe6, 0x16, 0x96, 0x56, 0xd6, 0x36, 0xb6, 0x76, 0xf6,
-    0x0e, 0x8e, 0x4e, 0xce, 0x2e, 0xae, 0x6e, 0xee, 0x1e, 0x9e, 0x5e, 0xde, 0x3e, 0xbe, 0x7e, 0xfe,
-    0x01, 0x81, 0x41, 0xc1, 0x21, 0xa1, 0x61, 0xe1, 0x11, 0x91, 0x51, 0xd1, 0x31, 0xb1, 0x71, 0xf1,
-    0x09, 0x89, 0x49, 0xc9, 0x29, 0xa9, 0x69, 0xe9, 0x19, 0x99, 0x59, 0xd9, 0x39, 0xb9, 0x79, 0xf9,
-    0x05, 0x85, 0x45, 0xc5, 0x25, 0xa5, 0x65, 0xe5, 0x15, 0x95, 0x55, 0xd5, 0x35, 0xb5, 0x75, 0xf5,
-    0x0d, 0x8d, 0x4d, 0xcd, 0x2d, 0xad, 0x6d, 0xed, 0x1d, 0x9d, 0x5d, 0xdd, 0x3d, 0xbd, 0x7d, 0xfd,
-    0x03, 0x83, 0x43, 0xc3, 0x23, 0xa3, 0x63, 0xe3, 0x13, 0x93, 0x53, 0xd3, 0x33, 0xb3, 0x73, 0xf3,
-    0x0b, 0x8b, 0x4b, 0xcb, 0x2b, 0xab, 0x6b, 0xeb, 0x1b, 0x9b, 0x5b, 0xdb, 0x3b, 0xbb, 0x7b, 0xfb,
-    0x07, 0x87, 0x47, 0xc7, 0x27, 0xa7, 0x67, 0xe7, 0x17, 0x97, 0x57, 0xd7, 0x37, 0xb7, 0x77, 0xf7,
-    0x0f, 0x8f, 0x4f, 0xcf, 0x2f, 0xaf, 0x6f, 0xef, 0x1f, 0x9f, 0x5f, 0xdf, 0x3f, 0xbf, 0x7f, 0xff };
-  int power10tab[8] = { 1,10,100,1000,10000,100000,1000000, 10000000 };
-  int power10;
-  int pidx;
-  unsigned int wk1;
-  int lmd;
-  unsigned int temp1;
-  unsigned int temp2;
-  int nan = 0;
-  int tbits;
-  int expbits;
-  int lzero = 0;
-  int lzerohex;
-  int mid;
-  int tradix;
-  memset(binzero, 0x00, sizeof(binzero));
-  temp1 = (int) GR0_RM( optbits );
-  if (temp1 == 0)
-    roundrule = (*fpc & FPC_DRM) >> 4;
-  else
-    if (temp1 == 1)
-      roundrule = (*fpc & FPC_BRM_3BIT);
-    else
-      roundrule = temp1 - 8;
-  tradix = (int)((optbits & 0x30) >> 4);
-  if (binflg && tradix)
-  {
-    cc = -1;
-    return cc;
-  }
-  wk1 = dfltab[0];
-  wk1 = (wk1 << 1) >> 1;
-  if (wk1 != dfltab[0])
-    neg = 1;
-  dfltab[0] = wk1;
-  memset(dec,0x00,sizeof(dec));
-/***************************************************************/
-/*   extract the exponent portion based on the precision and   */
-/*   then clear that portion from the number.                  */
-/***************************************************************/
-  switch (dflwords)
-  {
-  case 1:
-    expword = dfltab[0] >> 20;;
-    expword2 = expword >> 4;
-    dec[ARRAYMAX - 1] = dfltab[0] & 0x000fffff;
-    break;
-  case 2:
-    expword = dfltab[0] >> 18;
-    dec[ARRAYMAX - 2] = dfltab[0] & 0x0003ffff;
-    dec[ARRAYMAX - 1] = dfltab[1];
-    expword2 = expword >> 6;
-    break;
-  case 4:
-    expword = dfltab[0] >> 14;
-    dec[ARRAYMAX - 4] = dfltab[0] & 0x00003fff;
-    dec[ARRAYMAX - 3] = dfltab[1];
-    dec[ARRAYMAX - 2] = dfltab[2];
-    dec[ARRAYMAX - 1] = dfltab[3];
-    expword2 = expword >> 10;
-    break;
-  }
-  if (expword2 == 0x78)
-  {
-    if (binflg)
-    {
-      bexp = bflexpmax[hflwords];
-      memset(hfltab, 0x00, 16);
-      expbits = bflexpbits[hflwords];
-      hfltab[0] = bexp << (32 - expbits);
-      return 0;
-    }
-    else
-    {
-      if (*fpc & 0x80) // (invalid reserved bit that must be zero?)
-      {
-        *fpc &= ~FPC_DXC;
-        *fpc |= DXC_IEEE_INVALID_OP << FPC_DXC_SHIFT;
-        return -7;
-      }
-      memset(hfltab, 0xff, 4 * hflwords);
-      hfltab[0] &= 0x7fffffff;
-      return 2;
-    }
-  }
-  if (expword2 == 0x7c)
-  {
-    nan = 1;
-    if (binflg == 0)
-    {
-      if (*fpc & 0x80) // (invalid reserved bit that must be zero?)
-      {
-        *fpc &= ~FPC_DXC;
-        *fpc |= DXC_IEEE_INVALID_OP << FPC_DXC_SHIFT;
-        return -7;
-      }
-      memset(hfltab, 0xff, 4 * hflwords);
-      hfltab[0] &= 0x7fffffff;
-      return 2;
-    }
-    switch (dflwords)
-    {
-    case 1:
-      if ((dfltab[0] & 0x00ffffff) == 0)
-        nan = 2;
-      break;
-    case 2:
-      if ((dfltab[0] & 0x00ffffff) == 0 && dfltab[1] == 0)
-        nan = 2;
-      break;
-    case 4:
-      if ((dfltab[0] & 0x00ffffff) == 0 && dfltab[1] == 0 &&
-        dfltab[2] == 0 && dfltab[3] == 0)
-        nan = 2;
-      break;
-    }
-    if (nan == 2)
-    {
-      switch (hflwords)
-      {
-      case 1:
-        hfltab[0] = 0x7fc00000;
-        break;
-      case 2:
-        hfltab[0] = 0x7ff80000;
-        hfltab[1] = 0;
-        break;
-      case 4:
-        hfltab[0] = 0x7fff8000;
-        hfltab[1] = 0;
-        hfltab[2] = 0;
-        hfltab[3] = 0;
-        break;
-      }
-      if (neg)
-        hfltab[0] |= 0x80000000;
-      return 0;
-    }
-  }
-/***************************************************************/
-/*   convert the exponent bits to the actual exponent value    */
-/***************************************************************/
-  if (nan)
-  {
-    exp = 0;
-    lmd = 0;
-  }
-  else
-  {
-    exp = dflexp(expword, &lmd, dflwords);
-    lmd = lmd * 1000;
-  }
-  lzero = getlzerobits(dec, ARRAYMAX);
-  memset(hfl,0x00,sizeof(hfl));
-  memset(decwork,0x00,sizeof(decwork));
-  fac10 = 0;
-  hexp = 0;
-  bexp = 0;
-  if (binflg)
-    maxbits = bflmaxdigit[hflwords];
-  else
-  {
-    maxdigit = hflmaxdigit[hflwords];
-    maxbits = maxdigit * 4;
-  }
-/***************************************************************/
-/*   convert the densely packed decimal values to an array of  */
-/*   decimal number, one digit per byte.                       */
-/***************************************************************/
-  if (lzero < ARRAYMAX * 32)
-  {
-    tbits = (ARRAYMAX * 32) - lzero;
-    ndpd = tbits / 10;
-    if (tbits % 10)
-      ndpd++;
-/***************************************************************/
-/*   handle each set of 10 bits that represent a densely       */
-/*   packed decimal number from 0-999.  Convert from densely   */
-/*   packed decimal to normal, then multiply by 10**n, where   */
-/*   n starts at zero and increases by three for each pass.    */
-/*   Then take the result and add it to what we have so far.   */
-/***************************************************************/
-    for (i = 0;i < ndpd;i++)
-    {
-      arraydiv(dec,1024,ARRAYMAX,&rem);
-      decnum = DPD2BIN[rem];
-      if (i == ndpd - 1) decnum += lmd;
-      memset(wrk, 0x00, ARRAYMAX * 4);
-      wrk[ARRAYMAX - 1] = decnum;
-      k = fac10;
-      while (k > 0)
-      {
-        pidx = min(k, 7);
-        power10 = power10tab[pidx];
-        k -= pidx;
-        arraymlt(wrk, power10, ARRAYMAX);
-      }
-      fac10 += 3;
-      arrayadd(hfl,wrk,ARRAYMAX,ARRAYMAX);
-    }
-  }
-/***************************************************************/
-/*   if the input is not a number (nan), format the binary     */
-/*   output.  if the output is hex, we have already done this  */
-/***************************************************************/
-  if (nan)
-  {
-    bexp = bflexpmax[hflwords];
-    expbits = bflexpbits[hflwords];
-    lzero = getlzerobits(hfltab, ARRAYMAX);
-    if (lzero == ARRAYMAX * 32)
-    {
-      memset(hfltab, 0x00, ARRAYMAX * 4);
-      hfltab[0] |= bexp << (32 - expbits);
-      hfltab[0] += (1 << (31 - expbits));
-      return 0;
-    }
-    memset(hfltab, 0x00, hflwords * sizeof(int));
-    for (i = ARRAYMAX - 1; i >= ARRAYMAX - hflwords; i--)
-    {
-      for (k = 0; k < 4; k++)
-      {
-        temp1 = (hfl[i] >> (k * 8)) & 0x000000ff;
-        temp2 = bittab1[temp1];
-        hfltab[ARRAYMAX - i - 1] |= (temp2 << (24 - (k * 8)));
-      }
-    }
-    switch (hflwords)
-    {
-    case 1:
-      hfltab[0] >>= 10;
-      hfltab[0] |= 0x7fc00000;
-      break;
-    case 2:
-      temp1 = hfltab[0] & 0x00001fff;
-      hfltab[0] >>= 13;
-      hfltab[0] |= 0x7ff80000;
-      hfltab[1] >>= 13;
-      hfltab[1] |= (temp1 << 19);
-      break;
-    case 4:
-      temp1 = hfltab[0] & 0x0001ffff;
-      hfltab[0] >>= 17;
-      hfltab[0] |= 0x7fff8000;
-      temp2 = hfltab[1] & 0x0001ffff;
-      hfltab[1] >>= 17;
-      hfltab[1] |= (temp1 << 15);
-      temp1 = temp2;
-      temp2 = hfltab[2] & 0x0001ffff;
-      hfltab[2] >>= 17;
-      hfltab[2] |= (temp1 << 15);
-      temp1 = temp2;
-      hfltab[3] >>= 17;
-      hfltab[3] |= (temp1 << 15);
-      break;
-    }
-    if (neg)
-      hfltab[0] |= 0x80000000;
-    return 0;
-  }
-  /***************************************************************/
-  /*   if a negative exponent, convert the decimal fraction to   */
-  /*   hex by dividing by 10 for each value of the exponent.     */
-  /*   logically multiply one by multiplying by 16 and           */
-  /*   subtracting from the hex exponent.  This is done to       */
-  /*   maintain precision.  If the hex number flows into the     */
-  /*   first element in the array, divide until it does not.     */
-  /***************************************************************/
-  if (exp < 0)
-  {
-    exp = abs(exp);
-    while (exp > 0)
-    {
-      if (hfl[0] == 0 && hfl[1] < 65536)
-      {
-        lzero = getlzerobits(hfl, ARRAYMAX);
-        lzerohex = (lzero >> 2) << 2;
-        shiftamt = lzerohex - 44;
-        arrayshiftleft(hfl, ARRAYMAX, shiftamt);
-        hexp -= (shiftamt / 4);
-      }
-      pidx = min(exp, 7);
-      power10 = power10tab[pidx];
-      arraydiv(hfl,power10, ARRAYMAX, &rem);
-      if (rem > 0)
-        exact = 0;
-      exp -= pidx;
-    }
-  }
-  else
-    while (exp > 0)
-    {
-      pidx = min(exp, 7);
-      power10 = power10tab[pidx];
-      exp -= pidx;
-      arraymlt(hfl, power10, ARRAYMAX);
-      if (hfl[0] > 0)
-      {
-        lzero = getlzerobits(hfl, ARRAYMAX);
-        lzerohex = (lzero >> 2) << 2;
-        shiftamt = 64 - lzerohex;
-        arrayshiftright(hfl, ARRAYMAX, shiftamt, remtab);
-        if (memcmp(remtab, binzero, sizeof(remtab)) != 0)
-          exact = 0;
-        hexp += shiftamt / 4;
-      }
-    }
-  lzero = getlzerobits(hfl, ARRAYMAX);
-  /***************************************************************/
-  /*   if too many digits, round it to the correct number and    */
-  /*   refresh the digit counts.                                 */
-  /***************************************************************/
-  if (binflg)
-  {
-    bexp = hexp * 4;
-    numbits = ARRAYMAX * 32 - lzero;
-    if (bexp + numbits + bflexpbias[hflwords] > 0)
-      bitctr = maxbits + 1;
-    else
-      bitctr = maxbits;
-    if (numbits > bitctr)
-    {
-      shiftamt = numbits - bitctr;
-      arrayshiftright(hfl, ARRAYMAX, shiftamt, remtab);
-      if (memcmp(remtab, binzero, sizeof(remtab)) != 0)
-        *fpc |= FPC_FLAG_SFX;
-      if (shiftamt % 32)
-      {
-        rx = ARRAYMAX - (shiftamt / 32) - 1;
-        rbit = 32 - (shiftamt % 32);
-      }
-      else
-      {
-        rx = ARRAYMAX - (shiftamt / 32);
-        rbit = 0;
-      }
-      rem = remtab[rx] >> (31 - rbit);
-      remtab[rx] = (remtab[rx] << (rbit + 1)) >> (rbit + 1);
-      if (rem == 1)
-      {
-        mid = 1;
-        for (i = rx; i < ARRAYMAX; i++)
-        {
-          if (remtab[i] != 0)
-          {
-            mid = 0;
-            break;
-          }
-        }
-      }
-      else
-        mid = 0;
-      roundarray(hfl, ARRAYMAX, roundrule, rem, 2, neg, 1, mid);
-      remtab[rx] = 0;
-      bexp += shiftamt;
-    }
-    else
-      if (numbits < bitctr)
-      {
-        delta = bitctr - numbits;
-        arrayshiftleft(hfl, ARRAYMAX, delta);
-        bexp -= delta;
-      }
-  }
-  else
-  //   converting to hex if here
-  {
-    ndigit = (ARRAYMAX * 8) - (lzero / 4);
-    if (ndigit > maxdigit)
-    {
-      shiftamt = (ndigit - maxdigit) * 4;
-      arrayshiftright(hfl, ARRAYMAX, shiftamt, remtab);
-      if (memcmp(remtab, binzero, sizeof(remtab)) != 0)
-        *fpc |= FPC_FLAG_SFX;
-      if (shiftamt % 32)
-        rx = ARRAYMAX - (shiftamt / 32) - 1;
-      else
-        rx = ARRAYMAX - (shiftamt / 32);
-      rbit = 32 - (shiftamt % 32);
-      rem = remtab[rx] >> (28 - rbit);
-      remtab[rx] = (remtab[rx] << (rbit + 4)) >> (rbit + 4);
-      if (rem == 8)
-      {
-        mid = 1;
-        for (i = rx; i < ARRAYMAX; i++)
-        {
-          if (remtab[i] != 0)
-          {
-            mid = 0;
-            break;
-          }
-        }
-      }
-      else
-        mid = 0;
-      roundarray(hfl, ARRAYMAX, roundrule, rem, 16, neg, 0, mid);
-      remtab[rx] = 0;
-      hexp += shiftamt / 4;
-    }
-    else
-    if (ndigit < maxdigit)
-    {
-      shiftamt = maxdigit - ndigit;
-      arrayshiftleft(hfl, ARRAYMAX, shiftamt * 4);
-      hexp -= shiftamt;
-    }
-  }
-  /***************************************************************/
-  /*   now normalize it.                                         */
-  /***************************************************************/
-  lzero = getlzerobits(hfl, ARRAYMAX);
-  shiftstd = 32 * (ARRAYPAD + 4 - hflwords);
-  if (binflg)
-  {
-    expbits = bflexpbits[hflwords];
-    wk1 = bexp + bflexpbias[hflwords];
-    if (wk1 > 0)
-      shiftamt = lzero - expbits + 1;
-    else
-      shiftamt = lzero - expbits;
-    bexp -= (shiftamt - shiftstd);
-    bexp += maxbits;
-    bexp += bflexpbias[hflwords];
-    if (bexp > 0)
-    {
-      arrayshiftleft(hfl, ARRAYMAX, shiftamt);
-      if (bexp > 0)
-      {
-        hfl[0] <<= expbits + 32;
-        hfl[0] >>= expbits + 32;
-      }
-      wk1 = bexp;
-      if (bexp <= bflexpmax[hflwords] && bexp >= 0)
-      {
-        wk1 <<= (32 - expbits);
-        hfl[0] += wk1;
-      }
-    }
-  }
-  else
-  {
-    lzerohex = (lzero >> 2) << 2;
-    shiftamt = lzerohex - 8;
-    if (hflwords == 4)
-      hexp -= (shiftamt - shiftstd - 8) / 4;
-    else
-      hexp -= (shiftamt - shiftstd) / 4;
-    arrayshiftleft(hfl, ARRAYMAX, shiftamt);
-    hexp += maxdigit;
-    hexp += 64;
-    wk = hexp << 24;
-    if (hexp <= 127 && hexp >= 0)
-      hfl[0] += wk;
+/*-------------------------------------------------------------------*/
+/* Rounding                                                          */
+/*-------------------------------------------------------------------*/
+/* What was lost at the right of the coefficient, in units of its    */
+/* last digit                                                        */
+typedef enum { LOST_NOTHING, LOST_BELOW_HALF, LOST_HALF, LOST_ABOVE_HALF } PFPOLOST;
 
-  }
-  for (i = 0;i < hflwords;i++)
-    hfltab[i] = (unsigned int)hfl[i];
-  /***************************************************************/
-  /*   if an extended hex float, add the low order exponent.     */
-  /***************************************************************/
-  if (hflwords == 4 && binflg == 0x00)
-  {
-    temp1 = hfltab[3] & 0x000000ff;
-    arrayshiftright(hfltab, 4, 8, remtab);
-    rem = temp1 >> 4;
-    temp2 = temp1 & 0x0000000f;
-    if (temp2 > 0)
-      roundarray(hfltab, 4, roundrule, rem, 16, neg, 0, 0);
-    else
-      if (temp2 == 0)
-        roundarray(hfltab, 4, roundrule, rem, 16, neg, 0, 1);
-      else
-        roundarray(hfltab, 4, roundrule, rem, 16, neg, 0, 0);
-    temp1 = hfltab[2] >> 24;
-    hfltab[2] &= 0x00ffffff;
-    temp2 = hfltab[1] >> 24;
-    hfltab[1] <<= 8;
-    hfltab[1] += temp1;
-    hfltab[0] <<= 8;
-    hfltab[0] += temp2;
-    wk1 = hexp - 14;
-    if (wk1 > 0)
-      hfltab[2] += (wk1 << 24);
-  }
-  if (!exact)
-    *fpc |= FPC_FLAG_SFX;
-  if (binflg)
-    cc = checkbfp(hfltab, hflwords, bexp, optbits, fpc, roundrule, neg);
-  else
-    cc = checkhfp(hfltab, hflwords, &hexp, optbits, fpc, roundrule, neg);
-  if (neg)
-    hfltab[0] |= 0x80000000;
-  return cc;
+/* Drop the last digit of the coefficient */
+static PFPOLOST pfpo_drop( PFPOVAL* v, int radix, PFPOLOST lost )
+{
+    int digit = (int) num_div( &v->coef, radix );
+
+    v->exp++;
+    if (!digit)
+        return lost ? LOST_BELOW_HALF : LOST_NOTHING;
+    if (digit * 2 == radix)
+        return lost ? LOST_ABOVE_HALF : LOST_HALF;
+    return digit * 2 < radix ? LOST_BELOW_HALF : LOST_ABOVE_HALF;
 }
 
-/***************************************************************/
-/*   hfldhfl:  Convert a hexfloat value to decfloat            */
-/***************************************************************/
-int hflbfl2dfl(unsigned int *hfltab, unsigned int *dfltab, int hflwords, int dflwords, BYTE optbits, int binflg, int *fpc)
+/* Round to a multiple of the last digit; returns true if the magnitude
+   was incremented. rm is a rounding mode as in the FPC register. */
+static bool pfpo_round( PFPOVAL* v, const PFPOFMT* f, PFPOLOST lost, int rm )
 {
-  int exp;
-  int dexp = 0;
-  unsigned int exp1;
-  unsigned int hfl[ARRAYMAX];
-  unsigned int dec[ARRAYMAX];
-  unsigned int wrk[ARRAYMAX];
-  unsigned int remtab[ARRAYMAX];
-  BYTE decwork[6210];
-  BYTE binzero[6210];
-  int i;
-  int k;
-  int cc = 0;
-  int decctr;
-  int neg = 0;
-  unsigned int wk1;
-  unsigned int rem;
-  int ndpdctr;
-  int ndpd;
-  unsigned int rbe;
-  int lzero;
-  int lzerohex;
-  int bexp = 0;
-  int delta;
-  int hexp = 0;
-  int shiftamt;
-  unsigned int maxexp;
-  int maxdigits;
-  int nan = 0;
-  //  the following table is used to reverse the bits in a nibble.  This is needed
-  //  for nan processing
-  unsigned int bittab1[256] = {
-    0x00, 0x80, 0x40, 0xc0, 0x20, 0xa0, 0x60, 0xe0, 0x10, 0x90, 0x50, 0xd0, 0x30, 0xb0, 0x70, 0xf0,
-    0x08, 0x88, 0x48, 0xc8, 0x28, 0xa8, 0x68, 0xe8, 0x18, 0x98, 0x58, 0xd8, 0x38, 0xb8, 0x78, 0xf8,
-    0x04, 0x84, 0x44, 0xc4, 0x24, 0xa4, 0x64, 0xe4, 0x14, 0x94, 0x54, 0xd4, 0x34, 0xb4, 0x74, 0xf4,
-    0x0c, 0x8c, 0x4c, 0xcc, 0x2c, 0xac, 0x6c, 0xec, 0x1c, 0x9c, 0x5c, 0xdc, 0x3c, 0xbc, 0x7c, 0xfc,
-    0x02, 0x82, 0x42, 0xc2, 0x22, 0xa2, 0x62, 0xe2, 0x12, 0x92, 0x52, 0xd2, 0x32, 0xb2, 0x72, 0xf2,
-    0x0a, 0x8a, 0x4a, 0xca, 0x2a, 0xaa, 0x6a, 0xea, 0x1a, 0x9a, 0x5a, 0xda, 0x3a, 0xba, 0x7a, 0xfa,
-    0x06, 0x86, 0x46, 0xc6, 0x26, 0xa6, 0x66, 0xe6, 0x16, 0x96, 0x56, 0xd6, 0x36, 0xb6, 0x76, 0xf6,
-    0x0e, 0x8e, 0x4e, 0xce, 0x2e, 0xae, 0x6e, 0xee, 0x1e, 0x9e, 0x5e, 0xde, 0x3e, 0xbe, 0x7e, 0xfe,
-    0x01, 0x81, 0x41, 0xc1, 0x21, 0xa1, 0x61, 0xe1, 0x11, 0x91, 0x51, 0xd1, 0x31, 0xb1, 0x71, 0xf1,
-    0x09, 0x89, 0x49, 0xc9, 0x29, 0xa9, 0x69, 0xe9, 0x19, 0x99, 0x59, 0xd9, 0x39, 0xb9, 0x79, 0xf9,
-    0x05, 0x85, 0x45, 0xc5, 0x25, 0xa5, 0x65, 0xe5, 0x15, 0x95, 0x55, 0xd5, 0x35, 0xb5, 0x75, 0xf5,
-    0x0d, 0x8d, 0x4d, 0xcd, 0x2d, 0xad, 0x6d, 0xed, 0x1d, 0x9d, 0x5d, 0xdd, 0x3d, 0xbd, 0x7d, 0xfd,
-    0x03, 0x83, 0x43, 0xc3, 0x23, 0xa3, 0x63, 0xe3, 0x13, 0x93, 0x53, 0xd3, 0x33, 0xb3, 0x73, 0xf3,
-    0x0b, 0x8b, 0x4b, 0xcb, 0x2b, 0xab, 0x6b, 0xeb, 0x1b, 0x9b, 0x5b, 0xdb, 0x3b, 0xbb, 0x7b, 0xfb,
-    0x07, 0x87, 0x47, 0xc7, 0x27, 0xa7, 0x67, 0xe7, 0x17, 0x97, 0x57, 0xd7, 0x37, 0xb7, 0x77, 0xf7,
-    0x0f, 0x8f, 0x4f, 0xcf, 0x2f, 0xaf, 0x6f, 0xef, 0x1f, 0x9f, 0x5f, 0xdf, 0x3f, 0xbf, 0x7f, 0xff };
-  int power10tab[8] = { 1,10,100,1000,10000,100000,1000000, 10000000};
-  int hexdigittab[6] = { 0, 2, 3, 4, 5, 7 };
-  int power10;
-  int pidx;
-  int hdigit;
-  int rview = 1;
-  unsigned int lmd;
-  unsigned int temptab[4];
-  int expword;
-  int cbits;
-  int maxbits = 0;
-  unsigned int temp1;
-  unsigned int temp2;
-  memset(binzero, 0x00, sizeof(binzero));
-  temp1 = (unsigned int) GR0_RM( optbits );
-  if (hfltab[0] & 0x80000000)
-  {
-    neg = 1;
-    hfltab[0] &= 0x7fffffff;
-  }
-  /***************************************************************/
-  /*   get the biased exponent value, then shift it out          */
-  /***************************************************************/
-  if (binflg)
-  {
-    cbits = bflexpbits[hflwords];
-    bexp = hfltab[0] >> (32 - cbits);
-    maxexp = bflexpmax[hflwords];
-    hfltab[0] = (hfltab[0] << cbits) >> cbits;
-    wk1 = bexp;
-    if (wk1 > 0 && wk1 < maxexp)
-      hfltab[0] += (1 << (32 - cbits));
-    bexp -= bflexpbias[hflwords];
-    if (wk1 == maxexp)
+    bool    incr = false;
+    PFPONUM t    = v->coef;
+
+    if (lost) switch (rm)
     {
-      memset(temptab, 0x00, sizeof(temptab));
-      memcpy(temptab, hfltab, hflwords * 4);
-      if (memcmp(temptab, binzero, 16) == 0)
-      {
-        memset(dfltab, 0x00, dflwords * 4);
-        dfltab[0] |= 0x78000000;
-        if (neg)
-          dfltab[0] |= 0x80000000;
-        return 0;
-      }
-      temptab[0] = (temptab[0] << (cbits + 1)) >> (cbits + 1);
-      switch (hflwords)
-      {
-      case 1:
-        if (temptab[0] == 0)
-        {
-          memset(dfltab, 0x00, sizeof(int) * dflwords);
-          dfltab[0] = 0x7c000000;
-          if (neg)
-            dfltab[0] |= 0x80000000;
-          return 0;
-        }
-        temptab[0] <<= 10;
+    case 0: incr = lost == LOST_ABOVE_HALF || (lost == LOST_HALF && (t.l & 1)); break;
+    case 1:                                     break;  /* toward 0  */
+    case 2: incr = !v->neg;                     break;  /* toward +  */
+    case 3: incr =  v->neg;                     break;  /* toward -  */
+    case 4: incr = lost >= LOST_HALF;           break;  /* ties away */
+    case 5: incr = lost == LOST_ABOVE_HALF;     break;  /* ties to 0 */
+    case 6: incr = true;                        break;  /* away      */
+    case 7:                        /* prepare for shorter precision  */
+        incr = f->radix == 10 ? num_div( &t, 10 ) % 5 == 0 : !(t.l & 1);
         break;
-      case 2:
-        if (temptab[0] == 0 && temptab[1] == 0)
-        {
-          memset(dfltab, 0x00, sizeof(int) * dflwords);
-          dfltab[0] = 0x7c000000;
-          if (neg)
-            dfltab[0] |= 0x80000000;
-          return 0;
-        }
-        temptab[0] = (temptab[0] << 13) | ((temptab[1] & 0xfff80000) >> 19);
-        temptab[1] <<= 13;
-        break;
-      case 4:
-        if (temptab[0] == 0 && temptab[1] == 0 &&
-          temptab[2] == 0 && temptab[3] == 0)
-        {
-          memset(dfltab, 0x00, sizeof(int) * dflwords);
-          dfltab[0] = 0x7c000000;
-          if (neg)
-            dfltab[0] |= 0x80000000;
-          return 0;
-        }
-        temptab[0] = (temptab[0] << 17) | ((temptab[1] & 0xffff8000) >> 15);
-        temptab[1] = (temptab[1] << 17) | ((temptab[2] & 0xffff8000) >> 15);
-        temptab[2] = (temptab[2] << 17) | ((temptab[3] & 0xffff8000) >> 15);
-        temptab[3] <<= 17;
-        break;
-      }
-      memset(hfl, 0x00, sizeof(hfl));
-      for (i = 0; i < hflwords; i++)
-      {
-        for (k = 0; k < 4; k++)
-        {
-          temp1 = (temptab[i] >> (24 - (k * 8))) & 0x000000ff;
-          temp2 = bittab1[temp1];
-          hfl[ARRAYMAX - i - 1] |= (temp2 << (k * 8));
-        }
-      }
-      nan = 1;
     }
-  }
-  else
-  {
-    hexp = hfltab[0] >> 24;
-    hfltab[0] &= 0x00ffffff;
-    hexp -= 64;
-  }
-  if (memcmp(hfltab, binzero, 4 * hflwords) == 0 && !nan)
-  {
-    memset(dfltab, 0x00, 4 * dflwords);
-    return 0;
-  }
-  if (!nan)
-  {
-    dexp = 0;
-    memset(hfl, 0x00, sizeof(hfl));
-    /***************************************************************/
-    /*   load into a long long array                               */
-    /***************************************************************/
-    switch (hflwords)
+    if (incr)
     {
-    case 1:
-      hfl[ARRAYMAX - 1] = hfltab[0];
-      if (binflg)
-        maxbits = 23;
-      else
-        maxbits = 24;
-      break;
-    case 2:
-      hfl[ARRAYMAX - 2] = hfltab[0];
-      hfl[ARRAYMAX - 1] = hfltab[1];
-      if (binflg)
-        maxbits = 52;
-      else
-        maxbits = 56;
-      break;
-    case 4:
-      if (binflg)
-      {
-        hfl[ARRAYMAX - 4] = hfltab[0];
-        hfl[ARRAYMAX - 3] = hfltab[1];
-          hfl[ARRAYMAX - 2] = hfltab[2];
-        hfl[ARRAYMAX - 1] = hfltab[3];
-        maxbits = 112;
-      }
-      else
-      {
-        hfl[ARRAYMAX - 4] = hfltab[0] >> 8;
-        hfl[ARRAYMAX - 3] = ((hfltab[0] & 0x000000ff) << 24) + (hfltab[1] >> 8);
-        hfl[ARRAYMAX - 2] = (hfltab[2] & 0x00ffffff) + ((hfltab[1] & 0x000000ff) << 24);
-        hfl[ARRAYMAX - 1] = hfltab[3];
-        maxbits = 112;
-      }
-      break;
+        v->coef = num_muladd( v->coef, 1, 1 );
+        if (num_ge( v->coef, num_pow( f->radix, f->digits )))
+            pfpo_drop( v, f->radix, LOST_NOTHING );
     }
-    if (binflg)
-      if (bexp + bflexpbias[hflwords] == 0)
-        exp = bexp - maxbits + 1;
-      else
-        exp = bexp - maxbits;
-    else
-      exp = (hexp * 4) - maxbits;
-    /***************************************************************/
-    /*   We need to adjust the number by the difference between    */
-    /*   the exponent (in bits) and the number of bits for the     */
-    /*   fraction.  We need to multiply by 2**N, where N is        */
-    /*   the difference.  Note that if N is negative, it is        */
-    /*   actually a divide, and if zero multiply by one.           */
-    /***************************************************************/
-    dexp = 0;
-    if (exp < 0)
-    {
-      exp = abs(exp);
-      while (exp > 0)
-      {
-        while (hfl[0] == 0 && hfl[1] < 16777216)
-        {
-          lzero = getlzerobits(hfl, ARRAYMAX);
-          lzerohex = (lzero >> 2) << 2;
-          hdigit = (lzerohex - 32) / 4;
-          hdigit = max(hdigit, 5);
-          hdigit = min(hdigit, 1);
-          pidx = hexdigittab[hdigit];
-          power10 = power10tab[pidx];
-          arraymlt(hfl, power10, ARRAYMAX);
-          dexp -= pidx;
-        }
-        shiftamt = min(32, exp);
-        arrayshiftright(hfl, ARRAYMAX, shiftamt, remtab);
-        exp -= shiftamt;
-      }
-    }
-    else
-    /***************************************************************/
-    /*   if the exponent is negative, we need to convert the hex   */
-    /*   fraction to decimal, so we need to divide by 16 for each  */
-    /*   significant digit, minus the exponent value.  If the      */
-    /*   exponent itself is negative, this means more divides,     */
-    /*   if positive less divides.  To maintain precision, we will */
-    /*   multiply by 10 and reduce the decimal exponent by 1 for   */
-    /*   each pass.  Periodically, we will multiply by 100 and     */
-    /*   reduce the exponent by two.                               */
-    /***************************************************************/
-    while (exp > 0)
-    {
-      shiftamt = min(32, exp);
-      arrayshiftleft(hfl, ARRAYMAX, shiftamt);
-      exp -= shiftamt;
-      while (hfl[0] > 0 || (hfl[0] == 0 && hfl[1] >= 16777216))
-      {
-        lzero = getlzerobits(hfl, ARRAYMAX);
-        lzerohex = (lzero >> 2) << 2;
-        hdigit = (40 - lzerohex) / 4;
-        hdigit = max(hdigit, 5);
-        hdigit = min(hdigit, 1);
-        pidx = hexdigittab[hdigit];
-        power10 = power10tab[pidx];
-        arraydiv(hfl, power10, ARRAYMAX, &rem);
-        dexp += pidx;
-      }
-    }
-  }
-/***************************************************************/
-/*   now we get number of digits.                              */
-/***************************************************************/
-  lzero = getlzerobits(hfl, ARRAYMAX);
-  decctr = 0;
-  memset(binzero, 0x00, sizeof(binzero));
-  memset(decwork, 0x00, sizeof(decwork));
-/***************************************************************/
-/*   convert the hex number to an array of decimal digits, one */
-/*   digit per byte.  Note that the array is in reverse order, */
-/*   with the least significant digit first.                   */
-/***************************************************************/
-  for (;;)
-  {
-/***************************************************************/
-/*   the remainder of the division below is the next decimal   */
-/*   digit.                                                    */
-/***************************************************************/
-    arraydiv(hfl,10,ARRAYMAX,&rem);
-    decwork[decctr] = (BYTE)rem;
-    decctr++;
-    if (memcmp(hfl, binzero, ARRAYMAX * 4) == 0)
-      break;
-  }
-  maxdigits = dflmaxdigit[dflwords];
-/***************************************************************/
-/*   if too many digits, round it and adjust the exponent      */
-/***************************************************************/
-  if (decctr > maxdigits)
-  {
-    delta = decctr - maxdigits;
-    if (memcmp(decwork, binzero, delta) != 0)
-      rview = 0;
-    wk1 = (unsigned int)decwork[delta - 1];
-    rem = 0;
-    if (wk1 > 5)
-      rem = 1;
-    else
-      if (wk1 == 5)
-      {
-        if (memcmp(decwork,binzero,delta) != 0)
-          rem = 1;
-      }
-    if (rem == 1)
-    {
-      for (i = delta; i < decctr; i++)
-      {
-        wk1 = (unsigned int)decwork[i] + 1;
-        if (wk1 < 10)
-        {
-          decwork[i] = (BYTE)wk1;
-          break;
-        }
-        decwork[i] = 0x00;
-      }
-      if (i == decctr)
-      {
-        dexp++;
-        decwork[decctr - 1] = 0x01;
-      }
-    }
-    for (i = 0;i < maxdigits;i++)
-      decwork[i] = decwork[i + delta];
-    for (; i < decctr; i++)
-      decwork[i] = 0;
-    decctr = maxdigits;
-    dexp += delta;
-  }
-  /***************************************************************/
-  /*   change to right view if we did not need to round.         */
-  /***************************************************************/
-  if (rview)
-  {
-    delta = 0;
-    for (i = 0; i < decctr; i++)
-    {
-      if (decwork[i] != 0x00)
-        break;
-      delta++;
-    }
-    if (delta > 0)
-    {
-      for (i = 0; i < decctr - delta; i++)
-        decwork[i] = decwork[i + delta];
-      decwork[i] = 0x00;
-      decwork[i + 1] = 0x00;
-      decctr -= delta;
-      dexp += delta;
-    }
-  }
-  else
-    *fpc |= FPC_FLAG_SFX;
-  /***************************************************************/
-  /*   figure out the lmd (left most digit)                      */
-  /***************************************************************/
-  if (decctr < dflmaxdigit[dflwords])
-    lmd = 0;
-  else
-  {
-    lmd = (unsigned int)decwork[decctr - 1];
-    decwork[decctr - 1] = 0x00;
-    decctr--;
-  }
-  ndpd = decctr / 3;
-  delta = decctr % 3;
-  if (delta)
-    ndpd++;
-  memset(dec,0x00,sizeof(dec));
-/***************************************************************/
-/*   convert decimal digits to densely packed decimal          */
-/***************************************************************/
-  for (ndpdctr = 0;ndpdctr < ndpd;ndpdctr++)
-  {
-    i = ndpdctr * 3;
-    temp1 = (unsigned int)decwork[i];
-    temp1 += ((unsigned int)decwork[i + 1] * 10);
-    temp1 += ((unsigned int)decwork[i + 2] * 100);
-    temp2 = BIN2DPD[temp1];
-    if (ndpdctr > 0)
-    {
-      memset(wrk,0x00,sizeof(wrk));
-      wrk[ARRAYMAX - 1] = temp2;
-      arrayshiftleft(wrk,ARRAYMAX,10 * ndpdctr);
-      arrayadd(dec,wrk,ARRAYMAX,ARRAYMAX);
-    }
-    else
-      dec[ARRAYMAX - 1] = temp2;
-  }
-  if (!nan)
-  {
-    /***************************************************************/
-    /*   compute the rbe (remaining bytes of exponent)             */
-    /***************************************************************/
-    dexp += dflexpmax[dflwords];
-    rbe = dexp % dflrbefac[dflwords];
-    exp1 = dexp / dflrbefac[dflwords];
-    /***************************************************************/
-    /*   calculate the exponent control bits (bits 1-5)            */
-    /***************************************************************/
-    if (lmd < 8)
-      cbits = exp1 * 8 + lmd;
-    else
-      if (lmd == 8)
-        cbits = 24 + exp1 * 2;
-      else
-        cbits = 24 + exp1 * 2 + 1;
-    if (neg)
-      cbits += 64;
-    /***************************************************************/
-    /*   put it all together to form the exponent                  */
-    /***************************************************************/
-    expword = rbe + (cbits << dflrbebits[dflwords]);
-    /***************************************************************/
-    /*   shift it and merge in.                                    */
-    /***************************************************************/
-    expword = expword << dflsigbits[dflwords];
-    dec[ARRAYMAX - dflwords] += expword;
-  }
-  switch (dflwords)
-  {
-  case 1:
-    dfltab[0] = dec[ARRAYMAX - 1];
-    break;
-  case 2:
-    dfltab[0] = dec[ARRAYMAX - 2];
-    dfltab[1] = dec[ARRAYMAX - 1];
-    break;
-  case 4:
-    dfltab[0] = dec[ARRAYMAX - 4];
-    dfltab[1] = dec[ARRAYMAX - 3];
-    dfltab[2] = dec[ARRAYMAX - 2];
-    dfltab[3] = dec[ARRAYMAX - 1];
-    break;
-  }
-  if (nan)
-  {
-    dfltab[0] |= 0x7c000000;
-    if (neg)
-      dfltab[0] |= 0x80000000;
-  }
-  return cc;
+    return incr;
 }
 
-/***************************************************************/
-/*   convert hex float to binary (IEEE) float.                 */
-/***************************************************************/
-int hfl2bfl(unsigned int *tab,unsigned int *tabout, int nwordin, int nwordout, BYTE optbits, int *fpc)
+/*-------------------------------------------------------------------*/
+/* Convert a floating-point number to another radix                  */
+/*-------------------------------------------------------------------*/
+typedef struct PFPORES
 {
-  unsigned int temptab1[6];
-  int hexp;
-  int bexp = 0;
-  int neg = 0;
-  int i;
-  int mid;
-  int cc = 0;
-  int zeroctr;
-  int bitshift;
-  int roundrule;
-  int shiftword;
-  int maxword;
-  int rem;
-  unsigned int temp1;
-  unsigned int temp2;
-  temp1 = (unsigned int) GR0_RM( optbits );
-  if (temp1 == 0)
-    roundrule = (*fpc & FPC_DRM) >> 4;
-  else
-    if (temp1 == 1)
-      roundrule = (*fpc & FPC_BRM_3BIT);
-    else
-      roundrule = (int)(temp1 - 8);
-  memset(temptab1, 0x00,sizeof(temptab1));
-  memcpy(temptab1, tab, nwordin * 4);
-  neg = tab[0] >> 31;
-  temptab1[0] &= 0x7fffffff;
-  maxword = max(nwordin, nwordout) + 1;
-/***************************************************************/
-/*   extract the hex exponent and shift it out                 */
-/***************************************************************/
-  hexp = temptab1[0] >> 24;
-  temptab1[0] &= 0x00ffffff;
-  hexp -= 64;
-/***************************************************************/
-/*   if extended hex float, shift out the low order exponent   */
-/***************************************************************/
-  if (nwordin == 4)
-  {
-    temp1 = temptab1[3] >> 24;
-    temptab1[3] <<= 8;
-    temptab1[2] <<= 8;
-    temptab1[2] += temp1;
-  }
-/***************************************************************/
-/*   count leading bits                                        */
-/***************************************************************/
-  zeroctr = 0;
-  for (i = 0; i < nwordin;i++)
-  {
-    if (temptab1[i] == 0)
-    {
-      zeroctr += 32;
-      continue;
-    }
-    break;
-  }
-/***************************************************************/
-/*  if all zeros, clear the output number and exit             */
-/***************************************************************/
-  if (i == nwordin)
-  {
-    memset(tabout, 0x00, nwordout * 4);
-    return 0;
-  }
-  temp1 = temptab1[i];
-  while (temp1 > 0)
-  {
-    if (temp1 & 0x80000000)
-      break;
-    zeroctr++;
-    temp1 <<= 1;
-  }
-  zeroctr -= 8;     //   reduce for the exponent byte
-/***************************************************************/
-/*   The number of bits to shift is the difference between     */
-/*   the number of bits for the hex exponent (always 8) minus  */
-/*   the number of bits for the binary exponent. plus the      */
-/*   number of leading zero bits (adjusted for the exponent    */
-/*   yte.  Note that when going from hex to binary, the        */
-/*   number will never be subnormal.  There is also an         */
-/*   implied bit that is in the low order bit of the exponent  */
-/*   that we must allow for in the shift calculation           */
-/***************************************************************/
-  bitshift = 9 - bflexpbits[nwordout] + zeroctr;
-/***************************************************************/
-/*   the binary exponent is the hex exponent times 4 minus     */
-/*   the shift for normalization.                              */
-/***************************************************************/
-  bexp = (hexp * 4) - (zeroctr + 1);
-/***************************************************************/
-/*   do the shift                                              */
-/***************************************************************/
-  if (bitshift > 32)
-  {
-    shiftword = bitshift / 32;
-    for (i = 0; i < maxword - shiftword; i++)
-      temptab1[i] = temptab1[i + shiftword];
-    for (; i < maxword; i++)
-      temptab1[i] = 0;
-    bitshift -= shiftword * 32;
-  }
-  if (bitshift < 0)
-  {
-    bitshift = abs(bitshift);
-    temp1 = 0;
-    for (i = 0; i <= maxword; i++)
-    {
-      temp2 = temptab1[i] << (32 - bitshift);
-      temptab1[i] >>= bitshift;
-      temptab1[i] += temp1;
-      temp1 = temp2;
-    }
-  }
-  else
-    if (bitshift > 0)
-    {
-      temp1 = 0;
-      for (i = maxword - 1; i >= 0; i--)
-      {
-        temp2 = temptab1[i] >> (32 - bitshift);
-        temptab1[i] <<= bitshift;
-        temptab1[i] += temp1;
-        temp1 = temp2;
-      }
-    }
-/***************************************************************/
-/*   copy the number back from workarea                        */
-/***************************************************************/
-  memset(tabout, 0x00, 16);
-  memcpy(tabout, temptab1, nwordout * sizeof(int));
-/***************************************************************/
-/* shift the binary exponent based on the size                 */
-/***************************************************************/
-  switch (nwordout)
-  {
-  case 1:
-    bexp += 127;
-    bexp <<= 23;
-    rem = temptab1[1] >> 31;
-    temptab1[1] &= 0x7fffffff;
-    mid = 0;
-    if (temptab1[1] == 0 && temptab1[2] == 0 &&
-      temptab1[3] == 0 && temptab1[4] == 0)
-      mid = 1;
-    if (mid == 0 || rem != 0)
-      *fpc |= FPC_FLAG_SFX;
-    roundarray(tabout, 1, roundrule, rem, 2, neg, 1, mid);
-    tabout[0] &= 0x007fffff;
-    break;
-  case 2:
-    bexp += 1023;
-    bexp <<= 20;
-    rem = temptab1[2] >> 31;
-    temptab1[2] &= 0x7fffffff;
-    mid = 0;
-    if (temptab1[2] == 0 && temptab1[3] == 0 &&
-      temptab1[4] == 0)
-      mid = 1;
-    if (mid == 0 || rem != 0)
-      *fpc |= FPC_FLAG_SFX;
-    roundarray(tabout, 2, roundrule, rem, 2, neg, 1, mid);
-    tabout[0] &= 0x000fffff;
-    break;
-  case 4:
-    rem = temptab1[4] >> 31;
-    temptab1[4] &= 0x7fffffff;
-    mid = 0;
-    if (temptab1[4] == 0)
-      mid = 1;
-    if (mid == 0 || rem != 0)
-      *fpc |= FPC_FLAG_SFX;
-    roundarray(tabout, 4, roundrule, rem, 2, neg, 1, mid);
-    bexp += 16383;
-    bexp <<= 16;
-    tabout[0] &= 0x0000ffff;
-    break;
-  }
-/***************************************************************/
-/* merge it back in                                            */
-/***************************************************************/
-  tabout[0] += bexp;
-  if (neg)
-    tabout[0] |= 0x80000000;
-  return cc;
+    PFPONUM  num;           /* Result, right aligned                 */
+    S32      rc;            /* Return code (signed scaling exponent) */
+    U32      flags;         /* IEEE flags to set in the FPC register */
+    BYTE     dxc;           /* Data exception code or zero           */
 }
-/******************************************************************************/
-/*         bfl2hfl  -  convert a binary (IEEE) floating point number to hex   */
-/*                     float.  The binary float number must be shifted to     */
-/*                     make the binary exponent a multiple of four, so that   */
-/*                     it can be converted to a hex exponent.                 */
-/*                                                                            */
-/******************************************************************************/
-int bfl2hfl(unsigned int *tab, unsigned int *tabout, int nwordin, int nwordout, BYTE optbits, int *fpc)
+PFPORES;
+
+static void pfpo_convert( const PFPOFMT* to, const PFPOFMT* from, PFPONUM src,
+                          BYTE optbits, U32 fpc, PFPORES* res )
 {
-  unsigned int temptab1[6];
-  unsigned int remtab[4];
-  int hexp;
-  int bexpbias = 0;
-  int hexp2;
-  int bexp = 0;
-  int bexpround;
-  int neg = 0;
-  int mid;
-  int i;
-  int cc = 0;
-  int bitctr;
-    int rem;
-  int shiftctr;
-  int roundrule;
-  int maxword;
-  unsigned int temp1;
-  unsigned int temp2;
-  BYTE binzero[32];
-  maxword = max(nwordin, nwordout) + 1;
-  memset(binzero, 0x00, sizeof(binzero));
-  temp1 = (unsigned int) GR0_RM( optbits );
-  if (temp1 == 0)
-    roundrule = (*fpc & FPC_DRM) >> 4;
-  else
-    if (temp1 == 1)
-      roundrule = (*fpc & FPC_BRM_3BIT);
+    PFPOVAL  v;
+    PFPOLOST lost     = LOST_NOTHING;
+    bool     incr     = false;
+    bool     inexact  = false;
+    bool     quantum  = false;
+    bool     bit58    = GR0_58( optbits ) != 0;
+    bool     bit59    = GR0_59( optbits ) != 0;
+    bool     tiny, remainder;
+    double   digits;
+    int      exp, rm  = GR0_RM( optbits );
+    U32      trapmask = 0;              /* Overflow or underflow     */
+    BYTE     trapdxc  = 0;
+
+    static const double log2_10 = 3.3219280948873623;
+
+    rm = rm == 0 ? (int) ((fpc & FPC_DRM) >> FPC_DRM_SHIFT)
+       : rm == 1 ? (int)  (fpc & FPC_BRM_3BIT) : rm - 8;
+
+    memset( res, 0, sizeof( *res ));
+    pfpo_decode( from, src, &v );
+
+    /* Infinity and NaN */
+    if (v.kind != PFPO_NUMBER)
+    {
+        if (to->radix == 16)
+        {
+            v.neg = v.neg && v.kind == PFPO_INF;
+            goto invalid_hmax;
+        }
+        if (v.kind == PFPO_INF)
+            v.coef.h = v.coef.l = 0;
+        if (v.kind == PFPO_SNAN)
+            goto invalid;
+        res->num = pfpo_encode( to, &v );
+        return;
+    }
+
+    if (num_zero( v.coef ))
+        v.exp = to->radix == 10 && !bit59 ? to->emax : 0;
     else
-      roundrule = (int)(temp1 - 8);
-  memset(temptab1, 0x00, sizeof(temptab1));
-  memcpy(temptab1, tab, sizeof(int) * nwordin);
-  neg = tab[0] >> 31;
-/***************************************************************/
-/* isolate the binary exponent, then turn on the assumed bit   */
-/* (first bit left of the fraction).                           */
-/***************************************************************/
-  temptab1[0] &= 0x7fffffff;
-  bitctr = 0;
-  switch (nwordin)
-  {
-  case 4:
-    bexpbias = temptab1[0] >> 16;
-    bexp = bexpbias - 16383;
-    temptab1[0] &= 0x0000ffff;
-    temptab1[0] |= 0x00010000;
-    break;
-  case 2:
-    bexpbias = temptab1[0] >> 20;
-    bexp = bexpbias -1023;
-    temptab1[0] &= 0x000fffff;
-    temptab1[0] |= 0x00100000;
-    break;
-  case 1:
-    bexpbias = temptab1[0] >> 23;
-    bexp = bexpbias - 127;
-    bitctr = 1;
-    temptab1[0] &= 0x007fffff;
-    temptab1[0] |= 0x00800000;
-    break;
-  }
-  if (bexpbias == bflexpmax[nwordin])
-  {
-    if (*fpc & 0x80) // (invalid reserved bit that must be zero?)
     {
-      *fpc &= ~FPC_DXC;
-      *fpc |= DXC_IEEE_INVALID_OP << FPC_DXC_SHIFT;
-      return -7;
+        /* Get one to three digits more than the precision of the target.
+           The number of digits before the point can be one too low.    */
+        for (exp = -1, src = v.coef; !num_zero( src ); src = num_shr( src, 1 ))
+            exp++;
+        digits = exp + v.exp * (from->radix == 10 ? log2_10 : from->radix == 16 ? 4.0 : 1.0);
+        digits /= to->radix == 10 ? log2_10 : to->radix == 16 ? 4.0 : 1.0;
+        exp = (int) digits;
+        if (exp > digits)
+            exp--;
+        exp -= to->digits + 1;
+
+        v.coef = big_quotient( v.coef,
+            (from->radix == 10 ? v.exp : 0) - (to->radix == 10 ? exp : 0),
+            v.exp * (from->radix == 16 ? 4 : 1) - exp * (to->radix == 16 ? 4 : 1),
+            &remainder );
+        v.exp = exp;
+        lost = remainder ? LOST_BELOW_HALF : LOST_NOTHING;
+
+        /* Drop the digits that do not fit */
+        src = num_pow( to->radix, to->digits );
+        while (num_ge( v.coef, src ))
+            lost = pfpo_drop( &v, to->radix, lost );
+
+        /* IEEE tininess is detected before rounding. The result is
+           denormalized, unless the underflow exception traps. */
+        tiny = v.exp < to->emin && to->radix != 16;
+        if (tiny && !(fpc & FPC_MASK_IMU))
+        {
+            while (v.exp < to->emin && !num_zero( v.coef ))
+                lost = pfpo_drop( &v, to->radix, lost );
+            if (v.exp < to->emin)
+            {
+                lost  = LOST_BELOW_HALF;
+                v.exp = to->emin;
+            }
+        }
+        incr    = pfpo_round( &v, to, lost, rm );
+        inexact = lost != LOST_NOTHING;
+
+        if (v.exp > to->emax)
+        {
+            /* Overflow */
+            if (to->radix == 16 && !bit58)
+                goto invalid_hmax;
+            res->flags = FPC_FLAG_SFO;
+            trapmask   = FPC_MASK_IMO;
+            trapdxc    = DXC_IEEE_OF_EXACT;
+        }
+        else if (to->radix == 16 ? v.exp < to->emin
+                                 : tiny && (inexact || (fpc & FPC_MASK_IMU)))
+        {
+            /* Underflow */
+            if (to->radix != 16 || bit59)
+            {
+                res->flags = FPC_FLAG_SFU;
+                trapmask   = FPC_MASK_IMU;
+                trapdxc    = DXC_IEEE_UF_EXACT;
+            }
+            if (to->radix == 16 && !(fpc & trapmask))
+            {
+                v.coef.h = v.coef.l = 0;
+                inexact  = true;
+                incr     = false;
+            }
+        }
+
+        if (fpc & trapmask)
+        {
+            /* Scale the result to a value from 1 to less than the radix */
+            res->flags = 0;
+            res->rc    = v.exp + to->digits - 1;
+            res->dxc   = trapdxc | (inexact ? 0x08 : 0) | (incr ? 0x04 : 0);
+            v.exp      = 1 - to->digits;
+            res->num   = pfpo_encode( to, &v );
+            return;
+        }
+
+        if (v.exp > to->emax)
+        {
+            /* Infinity or the largest number */
+            inexact = true;
+            incr    = to->radix != 16 && rm != 1 && rm != 7 && rm != (v.neg ? 2 : 3);
+            v.exp   = to->emax;
+            if (incr)
+            {
+                v.kind   = PFPO_INF;
+                v.coef.h = v.coef.l = 0;
+            }
+            else
+            {
+                v.coef = num_max( to->radix, to->digits );
+            }
+        }
     }
-    memset(tabout, 0xff, 16);
-    tabout[0] &= 0x7fffffff;
-    return 2;
-  }
-  if (bexp < -256)             //  too small for hex float
-  {
-    memset(tabout, 0x00, 16);
-    return 2;
-  }
-/**************************************************************/
-/*  add one to the exponent for the hidden bit                */
-/**************************************************************/
-  bexp++;
-/***************************************************************/
-/* the hex exponent is the binary exponent rounded up to a     */
-/* a multiple of 4 divided by 4                                */
-/***************************************************************/
-  if (bexp < 0)
-    bexpround = (bexp / 4) * 4;
-  else
-    bexpround = ((bexp + 3) / 4) * 4;
-  hexp = bexpround / 4;
-/***************************************************************/
-/* the shift needed is the difference between the bits needed  */
-/* for the binary exponent and the bits for the hex exponent   */
-/* (8) plus the shift needed to round the exponent.  That is   */
-/* hexp * 4 - bexp, or bexpround - bexp.  The shift is then    */
-/* reduced by one for the hidden bit.                          */
-/***************************************************************/
-  bitctr = bflexpbits[nwordin] - 9 - (bexpround - bexp);
-/***************************************************************/
-/* for long and extended binary float, the net shift will be to*/
-/* the left.  For short, it will be to the right.              */
-/***************************************************************/
-  if (bitctr > 0)
-  {
-    temp1 = 0;
-    shiftctr = 32 - bitctr;
-    for (i = maxword - 1; i >= 0; i--)
+
+    if (to->radix == 10)
     {
-      temp2 = temptab1[i] >> shiftctr;
-      temptab1[i] <<= bitctr;
-      temptab1[i] += temp1;
-      temp1 = temp2;
+        /* Select the quantum of an exact result: the largest one, or
+           the one nearest to 1 */
+        if (!inexact && !num_zero( v.coef ))
+        {
+            for (src = v.coef; v.exp < (bit59 ? 0 : to->emax) && !num_div( &src, 10 ); v.coef = src)
+                v.exp++;
+            while (bit59 && v.exp > 0
+                && !num_ge( src = num_muladd( v.coef, 10, 0 ), num_pow( 10, to->digits )))
+            {
+                v.coef = src;
+                v.exp--;
+            }
+        }
+        quantum = bit58 && (inexact || (bit59 && v.exp > 0));
     }
-  }
-  else
-    if (bitctr < 0)
+    res->num = pfpo_encode( to, &v );
+
+    if (inexact && !GR0_IS( optbits ))
     {
-      bitctr = abs(bitctr);
-      shiftctr = 32 - bitctr;
-      temp1 = 0;
-      for (i = 0; i <= maxword; i++)
-      {
-        temp2 = (temptab1[i] & 0x000000ff) << shiftctr;
-        temptab1[i] >>= bitctr;
-        temptab1[i] += temp1;
-        temp1 = temp2;
-      }
+        if (fpc & FPC_MASK_IMX)
+        {
+            res->dxc = incr ? DXC_IEEE_INEXACT_INCR : DXC_IEEE_INEXACT_TRUNC;
+            return;
+        }
+        res->flags |= FPC_FLAG_SFX;
     }
-  hexp += 64;
-  cc = checkhfp(temptab1, nwordout, &hexp, optbits, fpc, roundrule, neg);
-  memcpy(tabout, temptab1, sizeof(int) * nwordout);
-  switch (nwordout)
-  {
-  case 1:
-    rem = temptab1[1] >> 28;
-    mid = 0;
-    temptab1[1] &= 0x0fffffff;
-    if (temptab1[1] == 0 && temptab1[2] == 0 &&
-      temptab1[3] == 0 && temptab1[4] == 0)
-      mid = 1;
-    if (mid == 0 || rem != 0)
-      *fpc |= FPC_FLAG_SFX;
-    roundarray(tabout, 1, roundrule, rem, 16, neg, 0, mid);
-    tabout[1] = 0;
-    tabout[2] = 0;
-    tabout[3] = 0;
-    break;
-  case 2:
-    rem = temptab1[2] >> 28;
-    mid = 0;
-    temptab1[2] &= 0x0fffffff;
-    if (temptab1[2] == 0 && temptab1[3] == 0 &&
-      temptab1[4] == 0)
-      mid = 1;
-    if (mid == 0 || rem != 0)
-      *fpc |= FPC_FLAG_SFX;
-    roundarray(tabout, 2, roundrule, rem, 16, neg, 0, mid);
-    tabout[2] = 0;
-    tabout[3] = 0;
-    break;
-  case 4:
-    rem = (tabout[3] & 0x000000f0) >> 4;
-    arrayshiftright(tabout, 4, 8, remtab);
-    mid = 0;
-    temptab1[3] &= 0x0000000f;
-    if (temptab1[3] == 0 && temptab1[4] == 0)
-      mid = 1;
-    if (mid == 0 || rem != 0)
-      *fpc |= FPC_FLAG_SFX;
-    roundarray(tabout, 4, roundrule, rem, 16, neg, 0, mid);
-    temp1 = tabout[2] >> 24;
-    tabout[2] &= 0x00ffffff;
-    temp2 = tabout[1] >> 24;
-    tabout[1] <<= 8;
-    tabout[1] += temp1;
-    tabout[0] <<= 8;
-    tabout[0] += temp2;
-    hexp2 = (hexp - 14) << 24;
-    tabout[2] += hexp2;
-    break;
-  }
-  hexp <<= 24;
-  tabout[0] += hexp;
-  if (neg)
-    tabout[0] |= 0x80000000;
-  return cc;
+    if (quantum)
+    {
+        if (fpc & FPC_MASK_IMQ)
+            res->dxc = DXC_DFP_QUANTUM;
+        else
+            res->flags |= FPC_FLAG_SFQ;
+    }
+    return;
+
+invalid_hmax:
+
+    /* The largest HFP number */
+    v.coef = num_max( 16, to->digits );
+    v.exp  = to->emax;
+
+invalid:
+
+    res->num = pfpo_encode( to, &v );
+    if (fpc & FPC_MASK_IMI)
+        res->dxc = DXC_IEEE_INVALID_OP;
+    else
+        res->flags = FPC_FLAG_SFI;
 }
+
+#endif /* !defined( _PFPO_ARCH_INDEPENDENT_ ) */
 
 /*-------------------------------------------------------------------*/
 /* 010A PFPO  - Perform Floating Point Operation                 [E] */
 /*-------------------------------------------------------------------*/
 DEF_INST( perform_floating_point_operation )
 {
-    unsigned int  ftab[4];   // Input Floating-Point value to be converted
-    unsigned int  tabout[4]; // Output converted Floating-Point value result
-
-    int numout = 0;     // Output length in words
-    int opcode;         // Conversion Operation Code (NOT instruction opcode!)
-    int cc = 0;         // Condition Code??
-    int fpc;            // Floating-Point Control Register value
-    int dxc;            // Decimal Exception Code value
-    int i0, i2, i4, i6; // Floating-Point register array indexes
-
-    /* Extract fields from General Register 0 */
-    bool test_mode = GR0_T( regs );
-    BYTE otc       = GR0_OTC( regs );
-    BYTE ofc1      = GR0_OFC1( regs );
-    BYTE ofc2      = GR0_OFC2( regs );
-    BYTE optbits   = regs->GR_LHLCL(0);
-    BYTE rm        = GR0_RM( optbits );
+    BYTE optbits      = regs->GR_LHLCL(0);
+    const PFPOFMT* to   = PFPO_FORMAT( GR0_OFC1( regs ));
+    const PFPOFMT* from = PFPO_FORMAT( GR0_OFC2( regs ));
+    bool    valid;
+    PFPONUM src;
+    PFPORES res;
 
     E( inst, regs );
     TXFC_INSTR_CHECK( regs );
 
-    /* Get fpr array indexes to source and destination registers */
+    /* DXC 1 if the AFP-register control is zero, for any register */
+    HFPREG_CHECK( 1, regs );
 
-    i0 = 0;             // (op1 dst)
-    i2 = 2;             // (op1 dst)
-    i4 = 4;             // (op2 src)
-    i6 = 6;             // (op2 src)
+    /* Only different radixes can be converted. For BFP targets, bits 58
+       and 59 must be zero. The DFP quantum-permission control needs the
+       floating-point extension facility. */
+    valid = 1
+        && GR0_OTC( regs ) == 1
+        && to->radix && from->radix && to->radix != from->radix
+        && (GR0_RM( optbits ) < 2 || GR0_RM( optbits ) > 7)
+        && !(to->radix == 2 && (GR0_58( optbits ) || GR0_59( optbits )))
+        && !(to->radix == 10 && GR0_58( optbits )
+             && !FACILITY_ENABLED( 037_FP_EXTENSION, regs ));
 
-    fpc = regs->fpc;    // FPC value...
-    fpc &= ~FPC_DXC;    // ... without DXC
-
-    /* Retrieve source floating-point value to be converted */
-    ftab[0] = (unsigned int) (regs->FPR_L( i4 ) >> 32);
-    ftab[1] = (unsigned int) (regs->FPR_L( i4 ));
-    ftab[2] = (unsigned int) (regs->FPR_L( i6 ) >> 32);
-    ftab[3] = (unsigned int) (regs->FPR_L( i6 ));
-
-    /* Check for Reserved/Invalid Operation-Type Code */
-    if (otc != 1)
-        ARCH_DEP( program_interrupt )( regs, PGM_SPECIFICATION_EXCEPTION );
-
-    /* Check for Reserved/Invalid Rounding Method */
-    if (rm >= 2 && rm <= 7)
-        ARCH_DEP( program_interrupt )( regs, PGM_SPECIFICATION_EXCEPTION );
-
-    /* DFP DQPC only valid if FP Extension Facility installed */
-    if (1
-        && GR0_TR_DQPC( optbits )
-        && !FACILITY_ENABLED( 037_FP_EXTENSION, regs )
-    )
-        ARCH_DEP( program_interrupt )( regs, PGM_SPECIFICATION_EXCEPTION );
-
-    /* Check for Reserved/Invalid Operand-Format Code */
-    switch (ofc1)
+    if (GR0_T( regs ))
     {
-    case 0x00: opcode =  1; break;  // HFP Short        target
-    case 0x01: opcode =  2; break;  // HFP Long         target
-    case 0x02: opcode =  3; break;  // HFP Extended     target
-
-    case 0x05: opcode =  4; break;  // BFP Short        target
-    case 0x06: opcode =  5; break;  // BFP Long         target
-    case 0x07: opcode =  6; break;  // BFP Extended     target
-
-    case 0x08: opcode =  7; break;  // DFP Short        target
-    case 0x09: opcode =  8; break;  // DFP Long         target
-    case 0x0A: opcode =  9; break;  // DFP Extended     target
-
-    default:   opcode = -1; break;  // Reserved/Invalid target
-    }
-    if (0
-        || opcode == -1
-        || (1
-            && (0
-                || opcode == 4
-                || opcode == 5
-                || opcode == 6
-               )
-            && GR0_TR_BFP_RSRVD( optbits )
-           )
-    )
-    {
-        if (!test_mode)
-            ARCH_DEP( program_interrupt )( regs, PGM_SPECIFICATION_EXCEPTION );
-
-        regs->psw.cc = 3;
-        regs->GR_L( 1 ) = 0;  //  *** See PROGRAMMING NOTE further below! ***
+        regs->GR_L(1) = 0;
+        regs->psw.cc  = valid ? 0 : 3;
         return;
     }
-    switch (ofc2)
-    {
-    case 0x00: opcode += 10; break;  // HFP Short        source
-    case 0x01: opcode += 20; break;  // HFP Long         source
-    case 0x02: opcode += 30; break;  // HFP Extended     source
-
-    case 0x05: opcode += 40; break;  // BFP Short        source
-    case 0x06: opcode += 50; break;  // BFP Long         source
-    case 0x07: opcode += 60; break;  // BFP Extended     source
-
-    case 0x08: opcode += 70; break;  // DFP Short        source
-    case 0x09: opcode += 80; break;  // DFP Long         source
-    case 0x0A: opcode += 90; break;  // DFP Extended     source
-
-    default:   numout = -1;  break;  // Reserved/Invalid source
-    }
-    if (numout == -1)
-    {
-        if (!test_mode)
-            ARCH_DEP( program_interrupt )( regs, PGM_SPECIFICATION_EXCEPTION );
-
-        regs->psw.cc = 3;
-        regs->GR_L( 1 ) = 0;  //  *** See PROGRAMMING NOTE further below! ***
-        return;
-    }
-
-    /* If test mode, validate the request itself */
-    if (test_mode)
-    {
-        switch (opcode)
-        {
-        case 71: case 72: case 73:  // DFP Short     ==>  HFP Short/Long/Extended
-        case 81: case 82: case 83:  // DFP Long      ==>  HFP Short/Long/Extended
-        case 91: case 92: case 93:  // DFP Extended  ==>  HFP Short/Long/Extended
-
-        case 17: case 18: case 19:  // HFP Short     ==>  DFP Short/Long/Extended
-        case 27: case 28: case 29:  // HFP Long      ==>  DFP Short/Long/Extended
-        case 37: case 38: case 39:  // HFP Extended  ==>  DFP Short/Long/Extended
-
-        case 41: case 42: case 43:  // BFP Short     ==>  HFP Short/Long/Extended
-        case 51: case 52: case 53:  // BFP Long      ==>  HFP Short/Long/Extended
-        case 61: case 62: case 63:  // BFP Extended  ==>  HFP Short/Long/Extended
-
-        case 14: case 15: case 16:  // HFP Short     ==>  BFP Short/Long/Extended
-        case 24: case 25: case 26:  // HFP Long      ==>  BFP Short/Long/Extended
-        case 34: case 35: case 36:  // HFP Extended  ==>  BFP Short/Long/Extended
-
-        case 74: case 75: case 76:  // DFP Short     ==>  BFP Short/Long/Extended
-        case 84: case 85: case 86:  // DFP Long      ==>  BFP Short/Long/Extended
-        case 94: case 95: case 96:  // DFP Extended  ==>  BFP Short/Long/Extended
-
-        case 47: case 48: case 49:  // BFP Short     ==>  DFP Short/Long/Extended
-        case 57: case 58: case 59:  // BFP Long      ==>  DFP Short/Long/Extended
-        case 67: case 68: case 69:  // BFP Extended  ==>  DFP Short/Long/Extended
-            regs->psw.cc = 0; break;
-        default:
-            regs->psw.cc = 3; break;
-        }
-        regs->GR_L( 1 ) = 0;  //  *** See PROGRAMMING NOTE further below! ***
-        return;
-    }
-
-    /* NOT test mode: Process their request... */
-    switch (opcode)
-    {
-        // DFP Short     ==>  HFP Short/Long/Extended
-    case 71: cc = dfl2hflbfl( ftab, tabout, 1, 1, optbits, 0, &fpc ); numout = 1; break;
-    case 72: cc = dfl2hflbfl( ftab, tabout, 1, 2, optbits, 0, &fpc ); numout = 2; break;
-    case 73: cc = dfl2hflbfl( ftab, tabout, 1, 4, optbits, 0, &fpc ); numout = 4; break;
-
-        // DFP Long      ==>  HFP Short/Long/Extended
-    case 81: cc = dfl2hflbfl( ftab, tabout, 2, 1, optbits, 0, &fpc ); numout = 1; break;
-    case 82: cc = dfl2hflbfl( ftab, tabout, 2, 2, optbits, 0, &fpc ); numout = 2; break;
-    case 83: cc = dfl2hflbfl( ftab, tabout, 2, 4, optbits, 0, &fpc ); numout = 4; break;
-
-        // DFP Extended  ==>  HFP Short/Long/Extended
-    case 91: cc = dfl2hflbfl( ftab, tabout, 4, 1, optbits, 0, &fpc ); numout = 1; break;
-    case 92: cc = dfl2hflbfl( ftab, tabout, 4, 2, optbits, 0, &fpc ); numout = 2; break;
-    case 93: cc = dfl2hflbfl( ftab, tabout, 4, 4, optbits, 0, &fpc ); numout = 4; break;
-
-    //---------------------------------------------------------------------------------
-
-        // HFP Short     ==>  DFP Short/Long/Extended
-    case 17: cc = hflbfl2dfl( ftab, tabout, 1, 1, optbits, 0, &fpc ); numout = 1; break;
-    case 18: cc = hflbfl2dfl( ftab, tabout, 1, 2, optbits, 0, &fpc ); numout = 2; break;
-    case 19: cc = hflbfl2dfl( ftab, tabout, 1, 4, optbits, 0, &fpc ); numout = 4; break;
-
-        // HFP Long      ==>  DFP Short/Long/Extended
-    case 27: cc = hflbfl2dfl( ftab, tabout, 2, 1, optbits, 0, &fpc ); numout = 1; break;
-    case 28: cc = hflbfl2dfl( ftab, tabout, 2, 2, optbits, 0, &fpc ); numout = 2; break;
-    case 29: cc = hflbfl2dfl( ftab, tabout, 2, 4, optbits, 0, &fpc ); numout = 4; break;
-
-        // HFP Extended  ==>  DFP Short/Long/Extended
-    case 37: cc = hflbfl2dfl( ftab, tabout, 4, 1, optbits, 0, &fpc ); numout = 1; break;
-    case 38: cc = hflbfl2dfl( ftab, tabout, 4, 2, optbits, 0, &fpc ); numout = 2; break;
-    case 39: cc = hflbfl2dfl( ftab, tabout, 4, 4, optbits, 0, &fpc ); numout = 4; break;
-
-    //---------------------------------------------------------------------------------
-
-        // BFP Short     ==>  HFP Short/Long/Extended
-    case 41: cc = bfl2hfl(    ftab, tabout, 1, 1, optbits,    &fpc ); numout = 1; break;
-    case 42: cc = bfl2hfl(    ftab, tabout, 1, 2, optbits,    &fpc ); numout = 2; break;
-    case 43: cc = bfl2hfl(    ftab, tabout, 1, 4, optbits,    &fpc ); numout = 4; break;
-
-        // BFP Long      ==>  HFP Short/Long/Extended
-    case 51: cc = bfl2hfl(    ftab, tabout, 2, 1, optbits,    &fpc ); numout = 1; break;
-    case 52: cc = bfl2hfl(    ftab, tabout, 2, 2, optbits,    &fpc ); numout = 2; break;
-    case 53: cc = bfl2hfl(    ftab, tabout, 2, 4, optbits,    &fpc ); numout = 4; break;
-
-        // BFP Extended  ==>  HFP Short/Long/Extended
-    case 61: cc = bfl2hfl(    ftab, tabout, 4, 1, optbits,    &fpc ); numout = 1; break;
-    case 62: cc = bfl2hfl(    ftab, tabout, 4, 2, optbits,    &fpc ); numout = 2; break;
-    case 63: cc = bfl2hfl(    ftab, tabout, 4, 4, optbits,    &fpc ); numout = 4; break;
-
-    //---------------------------------------------------------------------------------
-
-        // HFP Short     ==>  BFP Short/Long/Extended
-    case 14: cc = hfl2bfl(    ftab, tabout, 1, 1, optbits,    &fpc ); numout = 1; break;
-    case 15: cc = hfl2bfl(    ftab, tabout, 1, 2, optbits,    &fpc ); numout = 2; break;
-    case 16: cc = hfl2bfl(    ftab, tabout, 1, 4, optbits,    &fpc ); numout = 4; break;
-
-        // HFP Long      ==>  BFP Short/Long/Extended
-    case 24: cc = hfl2bfl(    ftab, tabout, 2, 1, optbits,    &fpc ); numout = 1; break;
-    case 25: cc = hfl2bfl(    ftab, tabout, 2, 2, optbits,    &fpc ); numout = 2; break;
-    case 26: cc = hfl2bfl(    ftab, tabout, 2, 4, optbits,    &fpc ); numout = 4; break;
-
-        // HFP Extended  ==>  BFP Short/Long/Extended
-    case 34: cc = hfl2bfl(    ftab, tabout, 4, 1, optbits,    &fpc ); numout = 1; break;
-    case 35: cc = hfl2bfl(    ftab, tabout, 4, 2, optbits,    &fpc ); numout = 2; break;
-    case 36: cc = hfl2bfl(    ftab, tabout, 4, 4, optbits,    &fpc ); numout = 4; break;
-
-    //---------------------------------------------------------------------------------
-
-        // DFP Short     ==>  BFP Short/Long/Extended
-    case 74: cc = dfl2hflbfl( ftab, tabout, 1, 1, optbits, 1, &fpc ); numout = 1; break;
-    case 75: cc = dfl2hflbfl( ftab, tabout, 1, 2, optbits, 1, &fpc ); numout = 2; break;
-    case 76: cc = dfl2hflbfl( ftab, tabout, 1, 4, optbits, 1, &fpc ); numout = 4; break;
-
-        // DFP Long      ==>  BFP Short/Long/Extended
-    case 84: cc = dfl2hflbfl( ftab, tabout, 2, 1, optbits, 1, &fpc ); numout = 1; break;
-    case 85: cc = dfl2hflbfl( ftab, tabout, 2, 2, optbits, 1, &fpc ); numout = 2; break;
-    case 86: cc = dfl2hflbfl( ftab, tabout, 2, 4, optbits, 1, &fpc ); numout = 4; break;
-
-        // DFP Extended  ==>  BFP Short/Long/Extended
-    case 94: cc = dfl2hflbfl( ftab, tabout, 4, 1, optbits, 1, &fpc ); numout = 1; break;
-    case 95: cc = dfl2hflbfl( ftab, tabout, 4, 2, optbits, 1, &fpc ); numout = 2; break;
-    case 96: cc = dfl2hflbfl( ftab, tabout, 4, 4, optbits, 1, &fpc ); numout = 4; break;
-
-    //---------------------------------------------------------------------------------
-
-        // BFP Short     ==>  DFP Short/Long/Extended
-    case 47: cc = hflbfl2dfl( ftab, tabout, 1, 1, optbits, 1, &fpc ); numout = 1; break;
-    case 48: cc = hflbfl2dfl( ftab, tabout, 1, 2, optbits, 1, &fpc ); numout = 2; break;
-    case 49: cc = hflbfl2dfl( ftab, tabout, 1, 4, optbits, 1, &fpc ); numout = 4; break;
-
-        // BFP Long      ==>  DFP Short/Long/Extended
-    case 57: cc = hflbfl2dfl( ftab, tabout, 2, 1, optbits, 1, &fpc ); numout = 1; break;
-    case 58: cc = hflbfl2dfl( ftab, tabout, 2, 2, optbits, 1, &fpc ); numout = 2; break;
-    case 59: cc = hflbfl2dfl( ftab, tabout, 2, 4, optbits, 1, &fpc ); numout = 4; break;
-
-        // BFP Extended  ==>  DFP Short/Long/Extended
-    case 67: cc = hflbfl2dfl( ftab, tabout, 4, 1, optbits, 1, &fpc ); numout = 1; break;
-    case 68: cc = hflbfl2dfl( ftab, tabout, 4, 2, optbits, 1, &fpc ); numout = 2; break;
-    case 69: cc = hflbfl2dfl( ftab, tabout, 4, 4, optbits, 1, &fpc ); numout = 4; break;
-
-    //---------------------------------------------------------------------------------
-
-    default: numout = -1; break;
-    }
-
-
-    /*****************************************************************/
-    /*                    PROGRAMMING NOTE!                          */
-    /*****************************************************************/
-    /*                                                               */
-    /*  Set Return Code value in GR1 to zero. FIXME: we know this    */
-    /*  isn't right, but it's the best we can do for now. We will    */
-    /*  fix it later. Besides, it's very likely zero IS correct!     */
-    /*                                                               */
-    /*****************************************************************/
-    regs->GR_L( 1 ) = 0;
-
-
-    /* Specification Exception if Invalid Operation Code */
-    if (numout < 0)
+    if (!valid)
         ARCH_DEP( program_interrupt )( regs, PGM_SPECIFICATION_EXCEPTION );
 
-    /* Retrieve/Set DXC/FPC results */
-    dxc = (fpc & FPC_DXC) >> FPC_DXC_SHIFT;
-    regs->dxc = dxc;
-    regs->fpc = fpc;
+    src.h = regs->FPR_L(4);
+    src.l = regs->FPR_L(6);
+    pfpo_convert( to, from, num_shr( src, 128 - from->width ), optbits, regs->fpc, &res );
 
-    /* If not Invalid Operation, update registers with the results */
-    if (!(fpc & FPC_DXC_I))
+    /* An invalid operation that traps is suppressed */
+    if (res.dxc != DXC_IEEE_INVALID_OP)
     {
-        if (numout == 1)                                                  // (short?)
-        {
-            regs->FPR_L( i0 ) = 0;                                        // (short)
-            regs->FPR_S( i0 ) = tabout[0];                                // (short)
-        }
+        if (to->width == 32)
+            regs->FPR_S(0) = (U32) res.num.l;
+        else if (to->width == 64)
+            regs->FPR_L(0) = res.num.l;
         else
         {
-            regs->FPR_L( i0 ) = (U64)tabout[0] << 32 | tabout[1];         // (long/extended)
-            if (numout > 2)                                               // (extended?)
-            {
-                regs->FPR_L( i2 ) = (U64)tabout[2] << 32 | tabout[3];     // (long/extended)
-            }
+            regs->FPR_L(0) = res.num.h;
+            regs->FPR_L(2) = res.num.l;
         }
+        regs->GR_L(1)  = (U32) res.rc;
+        regs->fpc     |= res.flags;
     }
 
-    if (cc >= 0)
+    if (res.dxc)
     {
-        // FIXME: currently, CC1 is never returned because cc=1 is
-        // never returned by any of the above conversion functions,
-        // but it's the best we can do for now. We'll fix it later.
-        regs->psw.cc = cc;
+        regs->fpc = (regs->fpc & ~FPC_DXC) | ((U32) res.dxc << FPC_DXC_SHIFT);
 
-        /* If GR0 says suppress inexact errors, then turn off the FPC bit */
-        if (fpc & FPC_FLAG_SFX) // inexact
+        /* The alternate action is only for overflow and underflow */
+        if (GR0_AE( optbits ) && (res.dxc & (FPC_DXC_O | FPC_DXC_U) >> FPC_DXC_SHIFT))
         {
-            /* Generate a Program Interruption if the mask is in place
-               and the error is not being purposely suppressed.
-            */
-            if ((fpc & FPC_MASK_IMX) && !GR0_IS( optbits ))
-            {
-                fpc &= ~FPC_DXC;
-                fpc |= DXC_IEEE_INEXACT_INCR << FPC_DXC_SHIFT;
-
-                regs->fpc = fpc;
-                regs->dxc = DXC_DECIMAL;
-
-                ARCH_DEP( program_interrupt )( regs, PGM_DATA_EXCEPTION );
-            }
-
-            /* Otherwise if inexact suppression was requested, turn off
-               that bit in the FPC.
-            */
-            if (GR0_IS( optbits ))
-                regs->fpc &= ~FPC_FLAG_SFX;
+            regs->psw.cc = 2;
+            return;
         }
-    }
-    else // (cc < 0)
-    {
-        regs->fpc = fpc;
+        regs->dxc = res.dxc;
         ARCH_DEP( program_interrupt )( regs, PGM_DATA_EXCEPTION );
     }
+    regs->psw.cc = res.flags ? 1 : 0;
 
 } /* end DEF_INST( perform_floating_point_operation ) */
 

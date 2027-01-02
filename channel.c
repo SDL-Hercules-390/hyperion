@@ -1977,6 +1977,7 @@ perform_clear_subchan (DEVBLK *dev)
         dev->attnscsw.flag3 &= ~SCSW3_SC_PEND;
         dev->attnpending = 0;
         dev->tschpending = 0;
+        dev->suspended = 0;
 
         /* [15.3.2] Perform clear function subchannel modification */
         dev->pmcw.pom = 0xFF;
@@ -2031,6 +2032,76 @@ perform_clear_subchan (DEVBLK *dev)
 
 
 /*-------------------------------------------------------------------*/
+/* Leave a halt or clear to the thread that has the channel program  */
+/*-------------------------------------------------------------------*/
+/* The status may not be presented while the channel program runs:   */
+/* it would go on storing, and present a second status. When this    */
+/* returns true the caller leaves SCSW2_AC_HALT or SCSW2_AC_CLEAR    */
+/* on, and execute_ccw_chain ends the channel program and presents   */
+/* the status. A start or resume still in the I/O queue is removed.  */
+/*                                                                   */
+/* Locks                                                             */
+/*      INTLOCK and dev->lock must be held by caller.                */
+/*-------------------------------------------------------------------*/
+static bool
+defer_halt_or_clear( DEVBLK* dev )
+{
+    DEVBLK**  ioq;
+    bool      defer, queued;
+
+    OBTAIN_IOQLOCK();
+    {
+        for (ioq = &sysblk.ioq; *ioq && *ioq != dev; ioq = &(*ioq)->nextioq) { };
+
+        if ((queued = (*ioq != NULL)))
+        {
+            *ioq = dev->nextioq;
+            sysblk.devtunavail = MAX( 0, sysblk.devtunavail - 1 );
+            dev->startpending = 0;
+        }
+    }
+    RELEASE_IOQLOCK();
+
+    if (queued)
+        defer = false;
+
+    /* Taken from the queue by a thread that waits for dev->lock? */
+    else if (dev->startpending || (dev->scsw.flag2 & SCSW2_AC_RESUM))
+        defer = true;
+
+    /* shortcut: devices with a halt routine, or whose commands may wait
+       forever for a partner or an operator, still get the status at once;
+       their handlers must end the command on a halt before that changes. */
+    else
+        defer = 1
+            && dev->busy
+#if defined( OPTION_SHARED_DEVICES )
+            && dev->shioactive == DEV_SYS_LOCAL
+#endif
+            && (dev->scsw.flag2 & SCSW2_FC_START)
+            && !(dev->scsw.flag3 & SCSW3_AC_SUSP)
+            && !dev->hnd->halt
+            && !dev->ctctype
+            && !dev->bs
+            && dev->devtype != 0x1052
+            && dev->devtype != 0x3215;
+
+    if (defer)
+    {
+        /* Withdraw any intermediate status */
+        dev->scsw.flag3 &= ~SCSW3_SC_PEND;
+        OBTAIN_IOINTQLK();
+        {
+            DEQUEUE_IO_INTERRUPT_QLOCKED( &dev->ioint );
+        }
+        RELEASE_IOINTQLK();
+    }
+
+    return defer;
+}
+
+
+/*-------------------------------------------------------------------*/
 /* CLEAR SUBCHANNEL                                                  */
 /*-------------------------------------------------------------------*/
 /* Input                                                             */
@@ -2067,6 +2138,14 @@ void clear_subchan( REGS* regs, DEVBLK* dev )
     {
         OBTAIN_DEVLOCK( dev );
         {
+            if (defer_halt_or_clear( dev ))
+            {
+                dev->scsw.flag2 |= SCSW2_FC_CLEAR | SCSW2_AC_CLEAR;
+                RELEASE_DEVLOCK( dev );
+                RELEASE_INTLOCK( NULL );
+                return;
+            }
+
             /* If the device is busy then signal the device to clear */
             if (0
                 || (dev->busy
@@ -2084,17 +2163,10 @@ void clear_subchan( REGS* regs, DEVBLK* dev )
                 /* Set clear pending condition */
                 dev->scsw.flag2 |= SCSW2_FC_CLEAR | SCSW2_AC_CLEAR;
 
-                /* Signal the subchannel to resume if it is suspended */
-                if (dev->scsw.flag3 & SCSW3_AC_SUSP)
-                {
-                    dev->scsw.flag2 |= SCSW2_AC_RESUM;
-                    schedule_ioq( NULL, dev );
-                }
-
                 /* Invoke the provided halt device routine if it has been
                  * provided by the handler code at init
                  */
-                else if (dev->hnd->halt != NULL)
+                if (!(dev->scsw.flag3 & SCSW3_AC_SUSP) && dev->hnd->halt != NULL)
                 {
                     /* Revert to just holding dev->lock */
                     RELEASE_DEVLOCK( dev );
@@ -2124,24 +2196,21 @@ void clear_subchan( REGS* regs, DEVBLK* dev )
 
 
 /*-------------------------------------------------------------------*/
-/* Perform HALT and release device lock                              */
+/* Perform HALT SUBCHANNEL operation                                 */
 /*-------------------------------------------------------------------*/
 /* Input                                                             */
 /*      dev     -> Device control block                              */
-/* Return value                                                      */
-/*      None                                                         */
 /* Locks                                                             */
-/*      INTLOCK   must be held by caller on entry.                   */
-/*      dev->lock must be held by caller on entry; lock is released  */
-/*                prior to return.                                   */
+/*      INTLOCK and dev->lock must be held by caller.                */
 /*-------------------------------------------------------------------*/
 void
-perform_halt_and_release_lock (DEVBLK *dev)
+perform_halt_subchan (DEVBLK *dev)
 {
     BYTE qdioact;   // QDIO active flag
 
     qdioact = dev->scsw.flag2 & SCSW2_Q;
-    dev->scsw.flag2 &= ~SCSW2_Q;
+    dev->scsw.flag2 &= ~(SCSW2_Q | SCSW2_AC_HALT);
+    dev->suspended = 0;
 
     /* If status incomplete,
      * [15.4.2] Perform halt function signaling
@@ -2152,7 +2221,6 @@ perform_halt_and_release_lock (DEVBLK *dev)
         /* Indicate HALT started */
         set_subchannel_busy(dev);
         dev->scsw.flag2 |= SCSW2_FC_HALT;
-        dev->scsw.flag2 &= ~SCSW2_AC_HALT;
 
         /* If intermediate status pending with subchannel and device
          * active, reset intermediate status pending (HSCH, fifth
@@ -2211,33 +2279,39 @@ perform_halt_and_release_lock (DEVBLK *dev)
 
     /* Queue pending I/O interrupt and update status */
     queue_io_interrupt_and_update_status_locked( dev, TRUE, qdioact );
-
-    RELEASE_DEVLOCK( dev );
 }
 
 
 /*-------------------------------------------------------------------*/
-/* Perform HALT                                                      */
+/* Perform the halt or clear that was left to this thread            */
 /*-------------------------------------------------------------------*/
 /* Input                                                             */
 /*      dev     -> Device control block                              */
-/* Return value                                                      */
-/*      None                                                         */
-/* Locks on Entry                                                    */
-/*      None                                                         */
-/* Locks on Return                                                   */
-/*      None                                                         */
-/* Locks Used                                                        */
-/*      dev->lock                                                    */
+/* Locks                                                             */
+/*      INTLOCK and dev->lock must be held by caller.                */
 /*-------------------------------------------------------------------*/
-void
-perform_halt (DEVBLK *dev)
+static void
+perform_halt_or_clear_locked( DEVBLK* dev )
+{
+    if ((dev->scsw.flag2 & SCSW2_AC_CLEAR) || sysblk.shutdown)
+        perform_clear_subchan( dev );
+    else if (dev->scsw.flag2 & SCSW2_AC_HALT)
+    {
+        dev->hoc = HOC_HALT;
+        perform_halt_subchan( dev );
+    }
+}
+
+static void
+perform_halt_or_clear( DEVBLK* dev )
 {
     OBTAIN_INTLOCK( NULL );
     {
         OBTAIN_DEVLOCK( dev );
-        dev->hoc = HOC_HALT;
-        perform_halt_and_release_lock(dev);
+        {
+            perform_halt_or_clear_locked( dev );
+        }
+        RELEASE_DEVLOCK( dev );
     }
     RELEASE_INTLOCK( NULL );
 }
@@ -2383,70 +2457,16 @@ int halt_subchan( REGS* regs, DEVBLK* dev)
     )
         dev->scsw.flag3 &= ~(SCSW3_SC_INTER | SCSW3_SC_PEND);
 
-    /* If the device is busy then signal the subchannel to halt,
-       UNLESS it's suspended (in which case signal it to resume;
-       the halt will occur when resumed). If it's startpending,
-       remove the I/O from the queue and then halt subchannel.
-       Otherwise (not busy/startpending/suspended) do nothing.
-    */
-    if (0
-#if defined( OPTION_SHARED_DEVICES )
-        || (dev->busy && dev->shioactive == DEV_SYS_LOCAL)
-#else
-        || dev->busy
-#endif
-        || dev->startpending
-        || dev->suspended
-    )
+    /* Halt the device now, unless a device thread will do it */
+    if (defer_halt_or_clear( dev ))
+        dev->scsw.flag2 |= SCSW2_FC_HALT;
+    else
     {
-        /* Set halt condition and reset pending condition */
-        dev->scsw.flag2 |= (SCSW2_FC_HALT | SCSW2_AC_HALT);
-        dev->scsw.flag3 &= ~SCSW3_SC_PEND;
-
-        /* Signal the subchannel to resume if it is suspended */
-        if (dev->scsw.flag3 & SCSW3_AC_SUSP)
-        {
-            dev->scsw.flag2 |= SCSW2_AC_RESUM;
-            schedule_ioq( NULL, dev );
-        }
-        else /* Device is busy or startpending, NOT suspended */
-        {
-            /* Remove the device from the ioq if startpending and queued;
-             * lock required before test to keep from entering queue and
-             * becoming active prior to queue manipulation.
-             */
-            OBTAIN_IOQLOCK();
-            {
-                if (dev->startpending)
-                {
-                    /* If 1st entry in ioq is this device, remove it */
-                    if (sysblk.ioq == dev)
-                        sysblk.ioq = dev->nextioq;
-                    /* Otherwise search queued I/Os if there are any */
-                    else if (sysblk.ioq)
-                    {
-                        DEVBLK* tmp;
-                        /* Look for ioq entry for this device */
-                        for (tmp = sysblk.ioq;
-                             tmp->nextioq && tmp->nextioq != dev;
-                             tmp = tmp->nextioq) { };
-                        /* Is an I/O queued for this device? */
-                        if (tmp->nextioq == dev)
-                        {
-                            /* Remove this device's ioq entry */
-                            tmp->nextioq = tmp->nextioq->nextioq;
-                            sysblk.devtunavail = MAX( 0, sysblk.devtunavail - 1 );
-                        }
-                    }
-                    dev->startpending = 0;
-                }
-            }
-            RELEASE_IOQLOCK();
-        }
+        if (dev->busy || dev->suspended)
+            dev->scsw.flag3 &= ~SCSW3_SC_PEND;
+        perform_halt_subchan( dev );
     }
-
-    /* Halt the device */
-    perform_halt_and_release_lock( dev );
+    RELEASE_DEVLOCK( dev );
 
     RELEASE_INTLOCK( regs );
 
@@ -4821,17 +4841,7 @@ resume_suspend:
             if (dev->hnd->end) (dev->hnd->end) (dev);
 
 execute_clear:
-            /* Get necessary locks */
-            OBTAIN_INTLOCK( NULL );
-            {
-                OBTAIN_DEVLOCK( dev );
-                {
-                    /* Execute clear function */
-                    perform_clear_subchan( dev );
-                }
-                RELEASE_DEVLOCK( dev );
-            }
-            RELEASE_INTLOCK( NULL );
+            perform_halt_or_clear( dev );
 
             /* Return */
             return execute_ccw_chain_fast_return( iobuf, &iobuf_initial, NULL );
@@ -4847,7 +4857,7 @@ execute_clear:
             if (dev->hnd->end) (dev->hnd->end) (dev);
 
 execute_halt:
-            perform_halt(dev);
+            perform_halt_or_clear( dev );
 
             if (tracethis)
             {
@@ -5189,6 +5199,14 @@ execute_halt:
             {
                 OBTAIN_DEVLOCK( dev );
                 {
+                    /* A halt or clear may have come in the meantime */
+                    if (dev->scsw.flag2 & (SCSW2_AC_HALT | SCSW2_AC_CLEAR))
+                    {
+                        RELEASE_DEVLOCK( dev );
+                        RELEASE_INTLOCK( NULL );
+                        goto execute_halt;
+                    }
+
                     /* Suspend the device if not already resume pending */
                     if (!(dev->scsw.flag2 & (SCSW2_AC_RESUM)))
                     {
@@ -5265,13 +5283,6 @@ execute_halt:
 
                         RELEASE_DEVLOCK( dev );
                         RELEASE_INTLOCK( NULL );
-
-                        if (dev->scsw.flag2 & (SCSW2_AC_CLEAR | SCSW2_AC_HALT))
-                        {
-                            if (dev->scsw.flag2 & SCSW2_AC_CLEAR)
-                                goto execute_clear;
-                            goto execute_halt;
-                        }
 
                         return execute_ccw_chain_fast_return( iobuf, &iobuf_initial, NULL );
                     }
@@ -6084,20 +6095,14 @@ breakchain:
                 dev->sns_pending = 0;
             }
 
-            /* Late notification. If halt or clear in process, go clear the  */
-            /* mess.                                                         */
+            /* Late notification. Do the halt or clear with the locks held, */
+            /* or TEST SUBCHANNEL could take the status before it is done.   */
             if (dev->scsw.flag2 & (SCSW2_AC_HALT | SCSW2_AC_CLEAR))
-            {
-                U8 halt = (dev->scsw.flag2 & SCSW2_AC_HALT) ? TRUE : FALSE;
-                RELEASE_DEVLOCK( dev );
-                RELEASE_INTLOCK(NULL);
-                if (halt)
-                    goto execute_halt;
-                goto execute_clear;
-            }
+                perform_halt_or_clear_locked( dev );
 
             /* Present the interrupt and return */
-            queue_io_interrupt_and_update_status_locked( dev, TRUE, FALSE );
+            else
+                queue_io_interrupt_and_update_status_locked( dev, TRUE, FALSE );
         }
         RELEASE_DEVLOCK( dev );
     }
