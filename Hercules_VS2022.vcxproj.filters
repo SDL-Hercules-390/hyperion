@@ -2717,6 +2717,9 @@
     <None Include="tests\3211.asm">
       <Filter>Other Files\tests\scripts\asm</Filter>
     </None>
+    <None Include="tests\bear.tst">
+      <Filter>Other Files\tests\scripts\tst</Filter>
+    </None>
     <None Include="tests\bfp-001-divtoint.asm">
       <Filter>Other Files\tests\scripts\asm</Filter>
     </None>

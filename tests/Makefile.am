@@ -23,6 +23,7 @@ EXTRA_DIST =                    \
      bc-ilc.list                \
      bc-ilc.tst                 \
      bc-ilc.pdf                 \
+     bear.tst                   \
      bfp-001-divtoint.asm       \
      bfp-001-divtoint.core      \
      bfp-001-divtoint.list      \
