@@ -771,6 +771,7 @@
     <None Include="tests\bc-ilc.list" />
     <None Include="tests\bc-ilc.tst" />
     <None Include="tests\bc-ilc.pdf" />
+    <None Include="tests\bear.tst" />
     <None Include="tests\bfp-001-divtoint.asm" />
     <None Include="tests\bfp-001-divtoint.core" />
     <None Include="tests\bfp-001-divtoint.list" />

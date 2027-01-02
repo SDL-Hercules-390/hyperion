@@ -297,6 +297,10 @@ int rc = 0;
                MCIC_AP |
                MCIC_CT |
                MCIC_CC ;
+#if defined( FEATURE_193_BEAR_ENH_FACILITY )
+        if (FACILITY_ENABLED( 193_BEAR_ENH, regs ))
+            *mcic |= MCIC_BR;
+#endif
         *xdmg = 0;
         *fsta = 0;
         OFF_IC_CHANRPT;

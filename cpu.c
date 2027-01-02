@@ -332,6 +332,9 @@ DLL_EXPORT void ARCH_DEP( Set_BEAR_Reg )( U64* bear, REGS* regs, BYTE* ip )
 
             aip -= PAGEFRAME_PAGESIZE;
             aiv -= PAGEFRAME_PAGESIZE;
+
+            if (!regs->AIV)         /* wrapped around at zero?   */
+                aiv &= ADDRESS_MAXWRAP( regs );
         }
         else if (ip >= (regs->aip + PAGEFRAME_PAGESIZE))
         {
@@ -342,11 +345,14 @@ DLL_EXPORT void ARCH_DEP( Set_BEAR_Reg )( U64* bear, REGS* regs, BYTE* ip )
 
             aip += PAGEFRAME_PAGESIZE;
             aiv += PAGEFRAME_PAGESIZE;
+            aiv &= ADDRESS_MAXWRAP( regs );
         }
 
-        /* Calculate and set BEAR appropriately */
+        /* Calculate and set BEAR appropriately. Note: the result is
+           not masked, since BASSM, BSM and RP have already changed
+           the addressing mode, and the address belongs to the old one.
+        */
         *bear = aiv + (ip - aip);           /* Save virtual address  */
-        *bear &= ADDRESS_MAXWRAP( regs );   /* of the breaking event */
 
         if (bear == &regs->bear)
             PTT_INF( "bear =", *bear, 0, 0 );

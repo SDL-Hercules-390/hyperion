@@ -1122,6 +1122,7 @@ typedef struct PSA_900  PSA_900;
 #define MCIC_IE  0x0000000080000000ULL  /* Indirect storage error    */
 #define MCIC_AR  0x0000000040000000ULL  /* Access register validity  */
 #define MCIC_DA  0x0000000020000000ULL  /* Delayed access exception   */
+#define MCIC_BR  0x0000000004000000ULL  /* Breaking-event-addr. val. */
 
 #define MCIC_PR  0x0000000000200000ULL  /* TOD prog. reg. validity   */
 #define MCIC_XF  0x0000000000100000ULL  /* Extended float reg val.   */
